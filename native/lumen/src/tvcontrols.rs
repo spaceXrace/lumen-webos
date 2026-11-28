@@ -1,12 +1,24 @@
 use crate::root;
+use serde_json::Value;
 use std::sync::Mutex;
 
 const ON_TV: bool = cfg!(feature = "webos");
+
+pub const DEFAULT_SOUND_OUTPUTS: [&str; 2] = ["tv_speaker", "external_arc"];
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct BtDevice {
+    pub address: String,
+    pub name: String,
+    pub state: String,
+}
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct Controls {
     pub picture: String,
     pub sound: String,
+    pub sound_output: String,
+    pub bt_devices: Vec<BtDevice>,
     pub backlight: i32,
     pub eye_comfort: bool,
     pub sleep: String,
@@ -15,7 +27,15 @@ pub struct Controls {
 static LAST: Mutex<Option<Controls>> = Mutex::new(None);
 
 fn before_any_read() -> Controls {
-    Controls { picture: "normal".into(), sound: "standard".into(), backlight: 100, eye_comfort: false, sleep: "off".into() }
+    Controls {
+        picture: "normal".into(),
+        sound: "standard".into(),
+        sound_output: "tv_speaker".into(),
+        bt_devices: Vec::new(),
+        backlight: 100,
+        eye_comfort: false,
+        sleep: "off".into(),
+    }
 }
 
 pub fn picture_label(mode: &str) -> &str {
@@ -52,6 +72,71 @@ pub fn sound_label(mode: &str) -> &str {
     }
 }
 
+pub fn sound_output_label(output: &str) -> &str {
+    match output {
+        "tv_speaker" => "TV Speakers",
+        "external_arc" => "HDMI ARC",
+        "external_optical" => "Optical",
+        "headphone" => "Headphones",
+        "lineout" => "Line Out",
+        "tv_speaker_headphone" => "TV Speakers + Headphones",
+        "tv_external_speaker" => "TV + Optical",
+        "tv_speaker_bluetooth" => "TV Speakers + Bluetooth",
+        "tv_speaker_external_arc" => "TV Speakers + HDMI ARC",
+        "bt_soundbar" | "bt_audio" | "bt_atmos" => "Bluetooth",
+        "wisa_speaker" => "WiSA Speakers",
+        "usb_speaker" => "USB Audio",
+        "wow_cast" => "WOWCAST",
+        other => other,
+    }
+}
+
+pub fn is_bt_sound_output(output: &str) -> bool {
+    matches!(output, "bt_soundbar" | "bt_audio" | "tv_speaker_bluetooth" | "bt_atmos")
+}
+
+pub fn bt_output_id(address: &str) -> String {
+    format!("bt:{}", address.to_ascii_lowercase())
+}
+
+pub fn bt_address_of(id: &str) -> Option<&str> {
+    id.strip_prefix("bt:").filter(|a| root::bt_address_ok(a))
+}
+
+pub fn bt_devices_from_json(text: &str) -> Vec<BtDevice> {
+    let reply: Value = serde_json::from_str(text.trim()).unwrap_or(Value::Null);
+    let mut devices = Vec::new();
+    for item in reply["devices"].as_array().map_or(&[][..], Vec::as_slice) {
+        let Some(address) = item["address"].as_str().map(|a| a.to_ascii_lowercase()).filter(|a| root::bt_address_ok(a)) else { continue };
+        let Some(name) = item["name"].as_str().map(str::trim).filter(|n| !n.is_empty()) else { continue };
+        if devices.iter().any(|d: &BtDevice| d.address == address) {
+            continue;
+        }
+        let state = item["state"].as_str().unwrap_or("disconnected").to_ascii_lowercase();
+        devices.push(BtDevice { address, name: name.to_string(), state });
+    }
+    devices
+}
+
+pub fn active_output_id(values: &Controls) -> String {
+    if is_bt_sound_output(&values.sound_output) {
+        if let Some(d) = values.bt_devices.iter().find(|d| d.state == "connected").or_else(|| values.bt_devices.iter().find(|d| d.state == "connecting")) {
+            return bt_output_id(&d.address);
+        }
+    }
+    values.sound_output.clone()
+}
+
+pub fn active_output_label(values: &Controls) -> String {
+    if is_bt_sound_output(&values.sound_output) {
+        if let Some(d) = values.bt_devices.iter().find(|d| d.state == "connected").or_else(|| values.bt_devices.iter().find(|d| d.state == "connecting")) {
+            return d.name.clone();
+        }
+        return "Bluetooth".to_string();
+    }
+    sound_output_label(&values.sound_output).to_string()
+}
+
 pub fn values() -> Controls {
     LAST.lock().ok().and_then(|last| last.clone()).unwrap_or_else(before_any_read)
 }
@@ -69,10 +154,28 @@ fn backlight_level(text: &str) -> Option<i32> {
     text.parse::<i32>().ok().filter(|level| (0..=100).contains(level))
 }
 
+pub fn read_audio() {
+    if !ON_TV {
+        return;
+    }
+    root::get_setting("soundOutput", |v| {
+        if let Some(output) = v.ok().filter(|o| !o.is_empty()) {
+            patch(|c| c.sound_output = output);
+        }
+    });
+    root::bt_paired_audio(|v| {
+        if let Ok(text) = v {
+            let devices = bt_devices_from_json(&text);
+            patch(|c| c.bt_devices = devices);
+        }
+    });
+}
+
 pub fn read_all() {
     if !ON_TV {
         return;
     }
+    read_audio();
     root::get_setting("pictureMode", |v| {
         if let Some(mode) = v.ok().filter(|m| !m.is_empty()) {
             patch(|c| c.picture = mode);
@@ -123,6 +226,22 @@ pub fn set_sound_mode(mode: &str, then: impl FnOnce(Result<(), String>) + Send +
     set("soundMode", mode, then);
 }
 
+pub fn set_sound_output(output: &str, then: impl FnOnce(Result<(), String>) + Send + 'static) {
+    if ON_TV {
+        root::set_sound_output(output, then);
+    } else {
+        then(Ok(()));
+    }
+}
+
+pub fn connect_bt_audio(address: &str, then: impl FnOnce(Result<(), String>) + Send + 'static) {
+    if ON_TV {
+        root::bt_connect_audio(address, then);
+    } else {
+        then(Ok(()));
+    }
+}
+
 pub fn set_sleep_timer(minutes: &str, then: impl FnOnce(Result<(), String>) + Send + 'static) {
     set("sleepTimer", minutes, then);
 }
@@ -156,5 +275,26 @@ mod tests {
     fn the_sleep_timer_reads_in_minutes_then_hours_and_off_when_unset() {
         let shown: Vec<String> = crate::root::SLEEP_MINUTES.iter().map(|m| sleep_label(m)).collect();
         assert_eq!(shown, ["Off", "10 min", "20 min", "30 min", "1 hr", "1 hr 30 min", "2 hr", "3 hr", "4 hr"]);
+    }
+
+    #[test]
+    fn paired_bluetooth_audio_devices_are_parsed_and_validated() {
+        let reply = r#"{"returnValue":true,"count":2,"devices":[{"name":"Vincent's AirPods(61)","state":"disconnected","address":"30:7A:D2:34:90:61"},{"name":"Bad","state":"connected","address":"not-a-mac"},{"name":"Vincent's AirPods(61)","state":"connected","address":"30:7a:d2:34:90:61"}]}"#;
+        let devices = bt_devices_from_json(reply);
+        assert_eq!(devices, [BtDevice { address: "30:7a:d2:34:90:61".into(), name: "Vincent's AirPods(61)".into(), state: "disconnected".into() }]);
+    }
+
+    #[test]
+    fn the_active_output_shows_the_connected_bluetooth_device_name_when_on_bluetooth() {
+        let mut c = before_any_read();
+        assert_eq!(active_output_label(&c), "TV Speakers");
+        assert_eq!(active_output_id(&c), "tv_speaker");
+        c.sound_output = "external_arc".into();
+        assert_eq!(active_output_label(&c), "HDMI ARC");
+        c.sound_output = "bt_soundbar".into();
+        assert_eq!(active_output_label(&c), "Bluetooth");
+        c.bt_devices.push(BtDevice { address: "30:7a:d2:34:90:61".into(), name: "Vincent's AirPods(61)".into(), state: "connected".into() });
+        assert_eq!(active_output_label(&c), "Vincent's AirPods(61)");
+        assert_eq!(active_output_id(&c), "bt:30:7a:d2:34:90:61");
     }
 }

@@ -556,7 +556,8 @@ impl App {
             ClockFormat::TwentyFour => "24h",
             ClockFormat::FollowTv => "auto",
         };
-        self.panel = Some(control_center::ControlCenter::new(kind, clock, ticks()));
+        let sound = control_center::SoundConfig::from_settings(&self.settings);
+        self.panel = Some(control_center::ControlCenter::new(kind, clock, sound, ticks()));
         self.redraw = true;
     }
 
@@ -1108,7 +1109,7 @@ impl App {
             return self.home.moving(now);
         }
         if self.side.is_some() {
-            return self.panel.as_ref().is_some_and(|p| p.moving(now));
+            return self.panel.as_ref().is_some_and(|p| p.moving(now)) || self.home.toast_showing(now);
         }
         if let Some(screen) = &self.screen {
             return screen.moving(now) || self.home.toast_showing(now);

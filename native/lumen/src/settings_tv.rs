@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 const INPUT_STATUS: &str = "luna://com.webos.service.eim/getAllInputStatus";
 const APP_LOAD_STATUS: &str = "luna://com.webos.applicationManager/getAppLoadStatus";
 const LIVE_TV: &str = "com.webos.app.livetv";
-const SIDE_LISTING: &str = "https://raw.githubusercontent.com/samrenfrew/lumen-webos/hbc-repo/stable/apps.json";
+const SIDE_LISTING: &str = "https://raw.githubusercontent.com/spaceXrace/lumen-webos/hbc-repo/stable/apps.json";
 const STILL_BUSY: &str = "Still working on the last change. Try again when it finishes.";
 const FALLBACK_INPUT_ICON: &str = "hdmigeneric.png";
 
@@ -215,6 +215,7 @@ pub struct Live {
     pub busy: String,
     pub side: Option<SideApps>,
     pub inputs: Option<Vec<Input>>,
+    pub bt_audio: Vec<crate::tvcontrols::BtDevice>,
     pub immich: Immich,
     pub changed: u32,
 }
@@ -271,6 +272,21 @@ pub fn read_inputs(shared: &Shared) {
         bus::call(INPUT_STATUS, json!({}), 4000, move |reply| {
             change(&to, |live| live.inputs = Some(reply.map(|r| inputs_from(&r, has_tuner)).unwrap_or_else(|_| inputs_from(&Value::Null, has_tuner))));
         });
+    });
+}
+
+pub fn read_bt_audio(shared: &Shared) {
+    if !cfg!(feature = "webos") {
+        return;
+    }
+    let to = shared.clone();
+    root::bt_paired_audio(move |out| {
+        if let Ok(text) = out {
+            let devices = crate::tvcontrols::bt_devices_from_json(&text);
+            let copy = devices.clone();
+            crate::tvcontrols::patch(|c| c.bt_devices = copy);
+            change(&to, |live| live.bt_audio = devices);
+        }
     });
 }
 

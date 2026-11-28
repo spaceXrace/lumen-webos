@@ -476,6 +476,7 @@ impl SettingsScreen {
         tv::read_tv(&self.live, &tv_dir);
         tv::read_side(&self.live, self.online);
         tv::read_inputs(&self.live);
+        tv::read_bt_audio(&self.live);
         tv::read_immich(&self.live);
     }
 
@@ -504,7 +505,7 @@ impl SettingsScreen {
         }
         let all = {
             let Ok(live) = self.live.lock() else { return Rc::new(Vec::new()) };
-            let facts = Facts { tv: live.tv.as_ref(), tv_failed: live.tv_failed, busy: &live.busy, side: live.side.as_ref(), immich: &live.immich, cities: &self.cities, dev: self.dev };
+            let facts = Facts { tv: live.tv.as_ref(), tv_failed: live.tv_failed, busy: &live.busy, side: live.side.as_ref(), immich: &live.immich, bt_audio: &live.bt_audio, cities: &self.cities, dev: self.dev };
             Rc::new(opts::options(&self.config, &facts))
         };
         self.cached = Some((self.generation, changed, all.clone()));
@@ -828,7 +829,8 @@ impl SettingsScreen {
     }
 
     fn choose(&mut self, o: &Opt, index: usize) -> Outcome {
-        match opts::chosen(o, index, &self.config, &self.cities) {
+        let bt_audio = self.live.lock().map(|l| l.bt_audio.clone()).unwrap_or_default();
+        match opts::chosen(o, index, &self.config, &self.cities, &bt_audio) {
             Ok(changes) => self.changed(changes),
             Err(why) => Outcome::Toast(why, false),
         }

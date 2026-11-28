@@ -15,10 +15,15 @@ const SCH_FIELDS: [&str; 6] = ["signalChannelId", "programName", "startTime", "e
 pub const EVENT_BATCH: usize = 10;
 const GET_SETTINGS: &str = "luna://com.webos.settingsservice/getSystemSettings";
 const SET_SETTINGS: &str = "luna://com.webos.settingsservice/setSystemSettings";
+const CHANGE_SOUND_OUTPUT: &str = "luna://com.webos.service.apiadapter/audio/changeSoundOutput";
+const BT_PAIRED_DEVICES: &str = "luna://com.webos.service.btaudiosrc/getPairedDevices";
+const BT_CONNECT: &str = "luna://com.webos.service.btaudiosrc/connect";
+const BT_DISCONNECT: &str = "luna://com.webos.service.btaudiosrc/disconnect";
 const SCREEN_OFF: &str = "luna://com.webos.service.tvpower/power/turnOffScreen";
 pub const PICTURE_MODES: [&str; 7] = ["vivid", "normal", "eco", "cinema", "sports", "game", "filmMaker"];
 pub const SLEEP_MINUTES: [&str; 9] = ["off", "10", "20", "30", "60", "90", "120", "180", "240"];
 pub const SOUND_MODES: [&str; 7] = ["standard", "news", "movie", "music", "sports", "game", "aiSound"];
+pub const SOUND_OUTPUTS: [&str; 6] = ["tv_speaker", "external_arc", "external_optical", "headphone", "lineout", "tv_speaker_headphone"];
 const NATIVE_DIR: &str = "/media/developer/apps/usr/palm/applications/com.samrenfrew.lumen.native";
 const TV_SCRIPTS: [&str; 7] = ["watch.sh", "stadia.sh", "resume.sh", "home-setup.sh", "privacy.sh", "gear.sh", "home.sh"];
 const BOOT_DIR: &str = "/var/lib/webosbrew/init.d";
@@ -160,7 +165,7 @@ fn luna_command(uri: &str, payload: serde_json::Value) -> String {
 fn setting_category(key: &str) -> Option<&'static str> {
     match key {
         "pictureMode" | "backlight" | "eyeComfortMode" => Some("picture"),
-        "soundMode" => Some("sound"),
+        "soundMode" | "soundOutput" => Some("sound"),
         "sleepTimer" => Some("time"),
         _ => None,
     }
@@ -170,11 +175,36 @@ fn setting_value_allowed(key: &str, value: &str) -> bool {
     match key {
         "pictureMode" => PICTURE_MODES.contains(&value),
         "soundMode" => SOUND_MODES.contains(&value),
+        "soundOutput" => SOUND_OUTPUTS.contains(&value) || value == "bt_soundbar",
         "sleepTimer" => SLEEP_MINUTES.contains(&value),
         "backlight" => value.parse::<u8>().is_ok_and(|level| level <= 100 && level.to_string() == value),
         "eyeComfortMode" => value == "on" || value == "off",
         _ => false,
     }
+}
+
+pub fn bt_address_ok(address: &str) -> bool {
+    let bytes = address.as_bytes();
+    bytes.len() == 17 && bytes.iter().enumerate().all(|(i, b)| if i % 3 == 2 { *b == b':' } else { b.is_ascii_hexdigit() })
+}
+
+fn set_sound_output_command(output: &str) -> Option<String> {
+    if !setting_value_allowed("soundOutput", output) {
+        return None;
+    }
+    Some(luna_command(CHANGE_SOUND_OUTPUT, json!({"output": output})))
+}
+
+fn bt_paired_audio_command() -> String {
+    luna_command(BT_PAIRED_DEVICES, json!({}))
+}
+
+fn bt_connect_audio_command(address: &str) -> Option<String> {
+    bt_address_ok(address).then(|| luna_command(BT_CONNECT, json!({"address": address})))
+}
+
+fn bt_disconnect_audio_command(address: &str) -> Option<String> {
+    bt_address_ok(address).then(|| luna_command(BT_DISCONNECT, json!({"address": address})))
 }
 
 fn get_setting_command(key: &str) -> Option<String> {
@@ -347,7 +377,7 @@ pub fn side_app_versions_read(out: &str) -> Vec<(String, String)> {
 }
 
 fn release_version_of(id: &str, url: &str) -> Option<String> {
-    let rest = url.strip_prefix("https://github.com/samrenfrew/lumen-webos/releases/download/v")?;
+    let rest = url.strip_prefix("https://github.com/spaceXrace/lumen-webos/releases/download/v")?;
     let (tag, file) = rest.split_once('/')?;
     let file = file.strip_prefix(id)?.strip_prefix('_')?;
     let version = file.strip_suffix("_all.ipk").or_else(|| file.strip_suffix("_arm.ipk"))?;
@@ -477,6 +507,41 @@ pub fn get_setting(key: &'static str, then: impl FnOnce(Result<String, String>) 
 pub fn set_setting(key: &str, value: &str, then: impl FnOnce(Result<(), String>) + Send + 'static) {
     let refused = format!("the TV refused {key}={value}");
     run(set_setting_command(key, value), 6000, move |out| {
+        then(out.and_then(|text| match serde_json::from_str::<serde_json::Value>(&text) {
+            Ok(reply) if reply["returnValue"].as_bool() == Some(false) => Err(refused),
+            _ => Ok(()),
+        }))
+    });
+}
+
+pub fn set_sound_output(output: &str, then: impl FnOnce(Result<(), String>) + Send + 'static) {
+    let refused = format!("the TV refused sound output {output}");
+    run(set_sound_output_command(output), 6000, move |out| {
+        then(out.and_then(|text| match serde_json::from_str::<serde_json::Value>(&text) {
+            Ok(reply) if reply["returnValue"].as_bool() == Some(false) => Err(refused),
+            _ => Ok(()),
+        }))
+    });
+}
+
+pub fn bt_paired_audio(then: impl FnOnce(Result<String, String>) + Send + 'static) {
+    run(Some(bt_paired_audio_command()), 6000, then);
+}
+
+pub fn bt_connect_audio(address: &str, then: impl FnOnce(Result<(), String>) + Send + 'static) {
+    let refused = format!("could not connect to {address}");
+    run(bt_connect_audio_command(address), 12000, move |out| {
+        then(out.and_then(|text| match serde_json::from_str::<serde_json::Value>(&text) {
+            Ok(reply) if reply["returnValue"].as_bool() == Some(false) => Err(refused),
+            _ => Ok(()),
+        }))
+    });
+}
+
+#[allow(dead_code)]
+pub fn bt_disconnect_audio(address: &str, then: impl FnOnce(Result<(), String>) + Send + 'static) {
+    let refused = format!("could not disconnect {address}");
+    run(bt_disconnect_audio_command(address), 8000, move |out| {
         then(out.and_then(|text| match serde_json::from_str::<serde_json::Value>(&text) {
             Ok(reply) if reply["returnValue"].as_bool() == Some(false) => Err(refused),
             _ => Ok(()),
@@ -641,6 +706,31 @@ mod tests {
     }
 
     #[test]
+    fn sound_outputs_and_bluetooth_addresses_are_strictly_checked() {
+        assert_eq!(
+            set_sound_output_command("external_arc").as_deref(),
+            Some(r#"luna-send -n 1 'luna://com.webos.service.apiadapter/audio/changeSoundOutput' '{"output":"external_arc"}'"#)
+        );
+        assert!(set_sound_output_command("bt_soundbar").is_some());
+        assert_eq!(set_sound_output_command("tv_speaker'; reboot"), None);
+        assert_eq!(get_setting_command("soundOutput").as_deref(), Some(r#"luna-send -n 1 'luna://com.webos.settingsservice/getSystemSettings' '{"category":"sound","keys":["soundOutput"]}'"#));
+        assert!(bt_address_ok("30:7a:d2:34:90:61"));
+        assert!(bt_address_ok("AA:BB:CC:DD:EE:FF"));
+        assert!(!bt_address_ok("30:7a:d2:34:90:61;reboot"));
+        assert!(!bt_address_ok("30-7a-d2-34-90-61"));
+        assert!(!bt_address_ok("30:7a:d2:34:90:6"));
+        assert_eq!(
+            bt_connect_audio_command("30:7a:d2:34:90:61").as_deref(),
+            Some(r#"luna-send -n 1 'luna://com.webos.service.btaudiosrc/connect' '{"address":"30:7a:d2:34:90:61"}'"#)
+        );
+        assert_eq!(bt_connect_audio_command("bad"), None);
+        assert_eq!(
+            bt_disconnect_audio_command("30:7a:d2:34:90:61").as_deref(),
+            Some(r#"luna-send -n 1 'luna://com.webos.service.btaudiosrc/disconnect' '{"address":"30:7a:d2:34:90:61"}'"#)
+        );
+    }
+
+    #[test]
     fn the_screen_goes_off_through_the_tvs_power_service() {
         assert_eq!(screen_off_command(), "luna-send -n 1 'luna://com.webos.service.tvpower/power/turnOffScreen' '{}'");
     }
@@ -706,7 +796,7 @@ mod tests {
     #[test]
     fn a_side_app_installs_only_from_this_repos_releases_with_a_proper_checksum() {
         let id = "com.samrenfrew.lumen.native.overlay";
-        let url = "https://github.com/samrenfrew/lumen-webos/releases/download/v2.3.0/com.samrenfrew.lumen.native.overlay_2.3.0_all.ipk";
+        let url = "https://github.com/spaceXrace/lumen-webos/releases/download/v2.3.0/com.samrenfrew.lumen.native.overlay_2.3.0_all.ipk";
         let sum = "a".repeat(64);
         assert!(install_side_app_command(id, url, &sum).unwrap().contains("\"version\": *\"2.3.0\""));
         assert_eq!(install_side_app_command(id, "https://evil.example/com.samrenfrew.lumen.native.overlay_2.3.0_all.ipk", &sum), None);

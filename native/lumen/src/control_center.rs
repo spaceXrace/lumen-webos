@@ -1,12 +1,13 @@
 use crate::anim::{Anim, EASE_GROW, EASE_IN, EASE_OUT};
-use crate::look::Look;
 use crate::draw::{decoded, Draw, Glass, Style};
-use crate::gfx::{Tex, DESIGN_W};
+use crate::gfx::{Tex, DESIGN_H, DESIGN_W};
 use crate::home::{pill_left, Key};
 use crate::inputs::{self, Input};
-use crate::root::{PICTURE_MODES, SOUND_MODES};
+use crate::look::Look;
+use crate::root::PICTURE_MODES;
+use crate::settings::Settings;
 use crate::text::Shadow;
-use crate::tvcontrols::{self, Controls};
+use crate::tvcontrols::{self, Controls, DEFAULT_SOUND_OUTPUTS};
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -15,6 +16,27 @@ use std::sync::{Arc, Mutex};
 pub enum Kind {
     Controls,
     Inputs(Vec<String>),
+}
+
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct SoundConfig {
+    pub outputs: Option<Vec<String>>,
+    pub bt_names: Vec<(String, String)>,
+    pub modes: Vec<String>,
+}
+
+impl SoundConfig {
+    pub fn from_settings(settings: &Settings) -> SoundConfig {
+        SoundConfig {
+            outputs: settings.sound_outputs.clone(),
+            bt_names: settings.sound_bt_names.clone(),
+            modes: settings.sound_modes.clone(),
+        }
+    }
+
+    fn bt_name(&self, id: &str) -> Option<&str> {
+        self.bt_names.iter().find(|(k, _)| k == id).map(|(_, v)| v.as_str())
+    }
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -40,6 +62,24 @@ enum Cell {
     Backlight,
     Eye,
     Restart,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum OptionKind {
+    Output,
+    SoundMode,
+    Other,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+struct MenuItem {
+    value: String,
+    label: String,
+    sub: Option<String>,
+    glyph: &'static str,
+    kind: OptionKind,
+    active: bool,
+    section: Option<&'static str>,
 }
 
 type Grid = &'static [&'static [(Cell, usize)]];
@@ -70,6 +110,8 @@ const INPUTS_W: f32 = 3.0 * UNIT + 2.0 * GAP;
 const CAPTION_H: f32 = 30.0;
 const OPT_H: f32 = 72.0;
 const OPT_GAP: f32 = 12.0;
+const SECTION_H: f32 = 30.0;
+const SECTION_GAP: f32 = 24.0;
 const PILL_PAD: f32 = 18.0;
 const FOCUS_LIFT: f32 = 1.1;
 const PRESS_LIFT: f32 = 1.03;
@@ -107,8 +149,13 @@ const NAME: Style = Style { px: 22, weight: "600", spacing_em: 0.0, feature: "",
 const SUB: Style = Style { weight: "400", ..NAME };
 const NUMBER: Style = Style { weight: "500", ..NAME };
 const CAPTION: Style = Style { shadows: &CAPTION_SHADOW, ..NAME };
+const SECTION: Style = Style { px: 17, weight: "600", spacing_em: 0.06, feature: "", ink: WHITE, shadows: &CAPTION_SHADOW };
 
 const SPEAKER: &str = "M4 9.5h3.5L12 6v12l-4.5-3.5H4zM15.5 9a4 4 0 0 1 0 6M18 6.5a8 8 0 0 1 0 11";
+const BLUETOOTH: &str = "M7 7.5l10 9-5 4V3.5l5 4-10 9";
+const HEADPHONES: &str = "M4.5 14v-2a7.5 7.5 0 0 1 15 0v2M4.5 14h2.5v5.5H5.5a1 1 0 0 1-1-1V14zM19.5 14H17v5.5h1.5a1 1 0 0 0 1-1V14z";
+const RECEIVER: &str = "M3.5 7.5h17v9h-17zM7 12h6M15.5 12a1.2 1.2 0 1 0 2.4 0 1.2 1.2 0 1 0-2.4 0M6 16.5v1.5M18 16.5v1.5";
+const EQUALIZER: &str = "M6 5v14M12 5v14M18 5v14M4 9.5h4M10 14.5h4M16 10.5h4";
 const PICTURE: &str = "M3.5 5.5h17v11h-17zM8 20h8M12 16.5V20";
 const MOON: &str = "M20 14.5A8.5 8.5 0 1 1 9.5 4a6.8 6.8 0 0 0 10.5 10.5z";
 const TIMER: &str = "M12 8v4.5l3 1.8M12 4.5a8 8 0 1 0 0 16 8 8 0 0 0 0-16zM9.5 2.5h5";
@@ -123,10 +170,18 @@ const STAND_IN_ICON: &str = "hdmigeneric.png";
 static BACKLIGHT_WAITING: Mutex<Option<(u64, i32)>> = Mutex::new(None);
 static BACKLIGHT_TURN: AtomicU64 = AtomicU64::new(0);
 
-fn toast_later(text: &'static str) {
+fn toast_later(text: impl Into<String>, error: bool) {
+    let text = text.into();
     crate::post(move |app| {
-        app.home.toast(text, true, crate::ticks());
+        app.home.toast(&text, error, crate::ticks());
         app.redraw = true;
+    });
+}
+
+fn read_audio_after(delay_ms: u64) {
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+        tvcontrols::read_audio();
     });
 }
 
@@ -155,7 +210,7 @@ fn send_waiting_backlight(only: Option<u64>) {
     if let Some(level) = level {
         tvcontrols::set_backlight(level, |done| {
             if done.is_err() {
-                toast_later("Couldn't change the backlight");
+                toast_later("Couldn't change the backlight", true);
             }
         });
     }
@@ -225,20 +280,23 @@ fn list_glyph(cell: Cell) -> &'static str {
     }
 }
 
+fn output_glyph(id: &str) -> &'static str {
+    if tvcontrols::bt_address_of(id).is_some() || tvcontrols::is_bt_sound_output(id) {
+        BLUETOOTH
+    } else {
+        match id {
+            "external_arc" | "external_optical" | "lineout" | "tv_external_speaker" | "tv_speaker_external_arc" => RECEIVER,
+            "headphone" | "tv_speaker_headphone" => HEADPHONES,
+            _ => SPEAKER,
+        }
+    }
+}
+
 fn clock_label(format: &str) -> &'static str {
     match format {
         "12h" => "12-hour",
         "24h" => "24-hour",
         _ => "Auto",
-    }
-}
-
-fn options(cell: Cell) -> Vec<(String, String)> {
-    match cell {
-        Cell::Sound => SOUND_MODES.iter().map(|m| (m.to_string(), tvcontrols::sound_label(m).to_string())).collect(),
-        Cell::Picture => PICTURE_MODES.iter().map(|m| (m.to_string(), tvcontrols::picture_label(m).to_string())).collect(),
-        Cell::Sleep => SLEEP_CHOICES.iter().map(|m| (m.to_string(), tvcontrols::sleep_label(m))).collect(),
-        _ => ["auto", "12h", "24h"].iter().map(|f| (f.to_string(), clock_label(f).to_string())).collect(),
     }
 }
 
@@ -256,8 +314,27 @@ fn track(points: &[f32], t: f32) -> f32 {
     points[i] + (points[i + 1] - points[i]) * (at - i as f32)
 }
 
-fn list_height(count: usize) -> f32 {
-    count as f32 * OPT_H + count.saturating_sub(1) as f32 * OPT_GAP
+struct ItemPlacement {
+    header: Option<(&'static str, f32)>,
+    cy: f32,
+}
+
+fn layout_items(items: &[MenuItem]) -> (Vec<ItemPlacement>, f32) {
+    let mut out = Vec::with_capacity(items.len());
+    let mut y = 0.0f32;
+    for (i, item) in items.iter().enumerate() {
+        if i > 0 {
+            y += if item.section.is_some() { SECTION_GAP } else { OPT_GAP };
+        }
+        let header = item.section.map(|title| {
+            let hy = y;
+            y += SECTION_H;
+            (title, hy)
+        });
+        out.push(ItemPlacement { header, cy: y + OPT_H / 2.0 });
+        y += OPT_H;
+    }
+    (out, y)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -281,9 +358,8 @@ struct Geo {
     list: End,
 }
 
-fn geometry(grid: Grid, cell: Cell, count: usize) -> Geo {
+fn geometry(grid: Grid, cell: Cell, fh: f32) -> Geo {
     let (x, y, w, h) = cell_box(grid, cell);
-    let fh = list_height(count);
     let s = FOCUS_LIFT;
     Geo {
         x,
@@ -360,6 +436,7 @@ pub struct ControlCenter {
     corner: (f32, f32),
     restart_asked: bool,
     clock_format: String,
+    sound: SoundConfig,
     row: usize,
     x: usize,
     menu: Option<Menu>,
@@ -381,8 +458,8 @@ impl Drop for ControlCenter {
 }
 
 impl ControlCenter {
-    pub fn new(kind: Kind, clock_format: &str, now: u32) -> ControlCenter {
-        let panel = ControlCenter::fresh(kind, clock_format, now);
+    pub fn new(kind: Kind, clock_format: &str, sound: SoundConfig, now: u32) -> ControlCenter {
+        let panel = ControlCenter::fresh(kind, clock_format, sound, now);
         match &panel.kind {
             Kind::Controls => tvcontrols::read_all(),
             Kind::Inputs(ids) => {
@@ -394,14 +471,14 @@ impl ControlCenter {
                         }
                         crate::wake();
                     }
-                    Err(_) => toast_later("Could not read the inputs"),
+                    Err(_) => toast_later("Could not read the inputs", true),
                 });
             }
         }
         panel
     }
 
-    fn fresh(kind: Kind, clock_format: &str, now: u32) -> ControlCenter {
+    fn fresh(kind: Kind, clock_format: &str, sound: SoundConfig, now: u32) -> ControlCenter {
         let cells = GRID.iter().map(|r| r.len()).sum::<usize>().max(QUICK_GRID.iter().map(|r| r.len()).sum());
         let mut lifts = vec![Anim::still(0.0); cells];
         lifts[0] = Anim::still(1.0);
@@ -418,6 +495,7 @@ impl ControlCenter {
             corner: (RIGHT_EDGE, PANEL_TOP),
             restart_asked: false,
             clock_format: clock_format.to_string(),
+            sound,
             row: 0,
             x: 0,
             menu: None,
@@ -433,11 +511,115 @@ impl ControlCenter {
         }
     }
 
-    pub fn quick(now: u32) -> ControlCenter {
-        let mut panel = ControlCenter::new(Kind::Controls, "auto", now);
+    pub fn quick(sound: SoundConfig, now: u32) -> ControlCenter {
+        let mut panel = ControlCenter::new(Kind::Controls, "auto", sound, now);
         panel.grid = QUICK_GRID;
         panel.corner = (QUICK_RIGHT_EDGE, QUICK_TOP);
         panel
+    }
+
+    fn sound_items(&self, values: &Controls) -> Vec<MenuItem> {
+        let active_output = tvcontrols::active_output_id(values);
+        let output_ids: Vec<String> = match &self.sound.outputs {
+            Some(chosen) if !chosen.is_empty() => chosen.clone(),
+            _ => {
+                let mut ids: Vec<String> = DEFAULT_SOUND_OUTPUTS.iter().map(|id| id.to_string()).collect();
+                if !tvcontrols::is_bt_sound_output(&values.sound_output)
+                    && !values.sound_output.is_empty()
+                    && !ids.iter().any(|id| id == &values.sound_output)
+                {
+                    ids.push(values.sound_output.clone());
+                }
+                for d in &values.bt_devices {
+                    let id = tvcontrols::bt_output_id(&d.address);
+                    if !ids.contains(&id) {
+                        ids.push(id);
+                    }
+                }
+                ids
+            }
+        };
+        let has_modes = !self.sound.modes.is_empty();
+        let mut items: Vec<MenuItem> = output_ids
+            .into_iter()
+            .enumerate()
+            .map(|(i, id)| {
+                let (label, sub) = if let Some(addr) = tvcontrols::bt_address_of(&id) {
+                    let live = values.bt_devices.iter().find(|d| d.address == addr);
+                    let name = live
+                        .map(|d| d.name.clone())
+                        .or_else(|| self.sound.bt_name(&id).map(String::from))
+                        .unwrap_or_else(|| format!("Bluetooth ({addr})"));
+                    let sub = live.and_then(|d| if d.state == "connecting" { Some("Connecting…".to_string()) } else { None });
+                    (name, sub)
+                } else {
+                    (tvcontrols::sound_output_label(&id).to_string(), None)
+                };
+                MenuItem {
+                    active: active_output == id,
+                    glyph: output_glyph(&id),
+                    value: id,
+                    label,
+                    sub,
+                    kind: OptionKind::Output,
+                    section: (has_modes && i == 0).then_some("AUDIO OUTPUT"),
+                }
+            })
+            .collect();
+        for (i, mode) in self.sound.modes.iter().enumerate() {
+            items.push(MenuItem {
+                value: mode.clone(),
+                label: tvcontrols::sound_label(mode).to_string(),
+                sub: None,
+                glyph: EQUALIZER,
+                kind: OptionKind::SoundMode,
+                active: values.sound == *mode,
+                section: (i == 0).then_some("SOUND MODE"),
+            });
+        }
+        items
+    }
+
+    fn menu_items(&self, cell: Cell, values: &Controls) -> Vec<MenuItem> {
+        match cell {
+            Cell::Sound => self.sound_items(values),
+            Cell::Picture => PICTURE_MODES
+                .iter()
+                .map(|m| MenuItem {
+                    value: m.to_string(),
+                    label: tvcontrols::picture_label(m).to_string(),
+                    sub: None,
+                    glyph: PICTURE,
+                    kind: OptionKind::Other,
+                    active: values.picture == *m,
+                    section: None,
+                })
+                .collect(),
+            Cell::Sleep => SLEEP_CHOICES
+                .iter()
+                .map(|m| MenuItem {
+                    value: m.to_string(),
+                    label: tvcontrols::sleep_label(m),
+                    sub: None,
+                    glyph: MOON,
+                    kind: OptionKind::Other,
+                    active: values.sleep == *m,
+                    section: None,
+                })
+                .collect(),
+            _ => ["auto", "12h", "24h"]
+                .iter()
+                .map(|f| MenuItem {
+                    value: f.to_string(),
+                    label: clock_label(f).to_string(),
+                    sub: None,
+                    glyph: TIMER,
+                    kind: OptionKind::Other,
+                    active: self.clock_format == *f,
+                    section: None,
+                })
+                .collect(),
+        }
     }
 
     pub fn key(&mut self, d: &Draw, key: Key, now: u32) -> Outcome {
@@ -459,9 +641,18 @@ impl ControlCenter {
         for (i, lift) in self.lifts.iter_mut().enumerate() {
             lift.go(if i == focused { 1.0 } else { 0.0 }, focus_ms, &EASE_OUT, now);
         }
-        if let Some(menu) = self.menu.as_mut() {
-            for (i, lift) in menu.lifts.iter_mut().enumerate() {
-                lift.go(if i == menu.index { 1.0 } else { 0.0 }, focus_ms, &EASE_OUT, now);
+        if let Some(cell) = self.menu.as_ref().map(|m| m.cell) {
+            let count = self.menu_items(cell, &tvcontrols::values()).len();
+            if let Some(menu) = self.menu.as_mut() {
+                if count > 0 {
+                    menu.index = menu.index.min(count - 1);
+                }
+                if menu.lifts.len() != count {
+                    menu.lifts = (0..count).map(|i| Anim::still(if i == menu.index { 1.0 } else { 0.0 })).collect();
+                }
+                for (i, lift) in menu.lifts.iter_mut().enumerate() {
+                    lift.go(if i == menu.index { 1.0 } else { 0.0 }, focus_ms, &EASE_OUT, now);
+                }
             }
         }
         let count = self.inputs.lock().ok().and_then(|l| l.as_ref().map(Vec::len)).unwrap_or(0);
@@ -507,17 +698,23 @@ impl ControlCenter {
         if self.morph.is_some() {
             return Outcome::Stay;
         }
-        if let Some(menu) = self.menu.as_mut() {
-            let count = options(menu.cell).len();
+        if let Some(cell) = self.menu.as_ref().map(|m| m.cell) {
+            let count = self.menu_items(cell, &tvcontrols::values()).len();
             return match key {
                 Key::Back => self.close_menu(false, now),
                 Key::Ok => self.close_menu(true, now),
                 Key::Up => {
-                    menu.index = menu.index.saturating_sub(1);
+                    if let Some(menu) = self.menu.as_mut() {
+                        menu.index = menu.index.saturating_sub(1);
+                    }
                     Outcome::Stay
                 }
                 Key::Down => {
-                    menu.index = (menu.index + 1).min(count - 1);
+                    if let Some(menu) = self.menu.as_mut() {
+                        if count > 0 {
+                            menu.index = (menu.index + 1).min(count - 1);
+                        }
+                    }
                     Outcome::Stay
                 }
                 _ => Outcome::Stay,
@@ -566,12 +763,15 @@ impl ControlCenter {
                 tvcontrols::set_eye_comfort(on, move |done| {
                     if done.is_err() {
                         tvcontrols::patch(|c| c.eye_comfort = !on);
-                        toast_later("Couldn't change Eye Comfort");
+                        toast_later("Couldn't change Eye Comfort", true);
                     }
                 });
                 Outcome::Stay
             }
             Cell::Sound | Cell::Picture | Cell::Clock | Cell::Sleep => {
+                if cell == Cell::Sound {
+                    tvcontrols::read_audio();
+                }
                 self.open_menu(cell, now);
                 Outcome::Stay
             }
@@ -580,7 +780,7 @@ impl ControlCenter {
             Cell::ScreenOff => {
                 tvcontrols::screen_off(|done| {
                     if done.is_err() {
-                        toast_later("Couldn't turn the screen off (it needs the Homebrew Channel)");
+                        toast_later("Couldn't turn the screen off (it needs the Homebrew Channel)", true);
                     }
                 });
                 Outcome::Close
@@ -593,7 +793,7 @@ impl ControlCenter {
             Cell::Restart => {
                 crate::root::reboot(|done| {
                     if done.is_err() {
-                        toast_later("Couldn't restart the TV (it needs the Homebrew Channel)");
+                        toast_later("Couldn't restart the TV (it needs the Homebrew Channel)", true);
                     }
                 });
                 Outcome::Close
@@ -601,19 +801,13 @@ impl ControlCenter {
         }
     }
 
-    fn chosen(&self, cell: Cell, values: &Controls) -> String {
-        match cell {
-            Cell::Sound => values.sound.clone(),
-            Cell::Picture => values.picture.clone(),
-            Cell::Sleep => values.sleep.clone(),
-            _ => self.clock_format.clone(),
-        }
-    }
-
     fn open_menu(&mut self, cell: Cell, now: u32) {
-        let list = options(cell);
-        let chosen = self.chosen(cell, &tvcontrols::values());
-        let index = list.iter().position(|o| o.0 == chosen).unwrap_or(0);
+        let values = tvcontrols::values();
+        let list = self.menu_items(cell, &values);
+        let index = match cell {
+            Cell::Sound => list.iter().position(|o| o.kind == OptionKind::Output && o.active).unwrap_or(0),
+            _ => list.iter().position(|o| o.active).unwrap_or(0),
+        };
         let lifts = (0..list.len()).map(|i| Anim::still(if i == index { 1.0 } else { 0.0 })).collect();
         self.menu = Some(Menu { cell, index, lifts });
         self.morph = Some(Morph { open: true, start: now, ms: Self::morph_ms(OPEN_MS, list.len()) });
@@ -625,29 +819,84 @@ impl ControlCenter {
 
     fn close_menu(&mut self, pick: bool, now: u32) -> Outcome {
         let Some((cell, index)) = self.menu.as_ref().map(|m| (m.cell, m.index)) else { return Outcome::Stay };
-        let list = options(cell);
+        let values = tvcontrols::values();
+        let list = self.menu_items(cell, &values);
         let outcome = match list.get(index) {
-            Some((value, _)) if pick => self.apply(cell, value),
+            Some(item) if pick => self.apply(cell, item, &values),
             _ => Outcome::Stay,
         };
         self.morph = Some(Morph { open: false, start: now, ms: Self::morph_ms(CLOSE_MS, list.len()) });
         outcome
     }
 
-    fn apply(&mut self, cell: Cell, value: &str) -> Outcome {
-        let values = tvcontrols::values();
-        if value == self.chosen(cell, &values) {
+    fn apply(&mut self, cell: Cell, item: &MenuItem, values: &Controls) -> Outcome {
+        if item.active {
             return Outcome::Stay;
         }
-        let value = value.to_string();
+        let value = item.value.clone();
         match cell {
+            Cell::Sound if item.kind == OptionKind::Output => {
+                if let Some(addr) = tvcontrols::bt_address_of(&value) {
+                    let addr = addr.to_string();
+                    let label = item.label.clone();
+                    let already_connected = values.bt_devices.iter().any(|d| d.address == addr && d.state == "connected");
+                    let before_output = values.sound_output.clone();
+                    let before_devices = values.bt_devices.clone();
+                    if already_connected {
+                        tvcontrols::patch(|c| c.sound_output = "bt_soundbar".into());
+                        tvcontrols::set_sound_output("bt_soundbar", move |done| match done {
+                            Ok(()) => read_audio_after(1000),
+                            Err(_) => {
+                                tvcontrols::patch(|c| c.sound_output = before_output);
+                                toast_later(format!("Couldn't switch to {label}"), true);
+                            }
+                        });
+                        return Outcome::Stay;
+                    }
+                    let label_for_patch = label.clone();
+                    let addr_for_patch = addr.clone();
+                    tvcontrols::patch(|c| {
+                        c.sound_output = "bt_soundbar".into();
+                        if let Some(d) = c.bt_devices.iter_mut().find(|d| d.address == addr_for_patch) {
+                            d.state = "connecting".into();
+                        } else {
+                            c.bt_devices.push(tvcontrols::BtDevice { address: addr_for_patch, name: label_for_patch, state: "connecting".into() });
+                        }
+                    });
+                    tvcontrols::connect_bt_audio(&addr, move |done| match done {
+                        Ok(()) => {
+                            read_audio_after(2500);
+                            read_audio_after(5500);
+                        }
+                        Err(_) => {
+                            tvcontrols::patch(|c| {
+                                c.sound_output = before_output;
+                                c.bt_devices = before_devices;
+                            });
+                            toast_later(format!("Couldn't connect to {label}"), true);
+                        }
+                    });
+                    Outcome::Toast(format!("Connecting to {}", item.label), false)
+                } else {
+                    let before = values.sound_output.clone();
+                    tvcontrols::patch(|c| c.sound_output = value.clone());
+                    tvcontrols::set_sound_output(&value, move |done| match done {
+                        Ok(()) => read_audio_after(1000),
+                        Err(_) => {
+                            tvcontrols::patch(|c| c.sound_output = before);
+                            toast_later("Couldn't switch audio output", true);
+                        }
+                    });
+                    Outcome::Stay
+                }
+            }
             Cell::Sound => {
-                let before = values.sound;
+                let before = values.sound.clone();
                 tvcontrols::patch(|c| c.sound = value.clone());
                 tvcontrols::set_sound_mode(&value, move |done| {
                     if done.is_err() {
                         tvcontrols::patch(|c| c.sound = before);
-                        toast_later("This TV didn't accept that sound mode");
+                        toast_later("This TV didn't accept that sound mode", true);
                     }
                 });
                 Outcome::Stay
@@ -656,17 +905,17 @@ impl ControlCenter {
                 tvcontrols::patch(|c| c.picture = value.clone());
                 tvcontrols::set_picture_mode(&value, |done| match done {
                     Ok(()) => tvcontrols::read_backlight(),
-                    Err(_) => toast_later("Couldn't change the picture mode"),
+                    Err(_) => toast_later("Couldn't change the picture mode", true),
                 });
                 Outcome::Stay
             }
             Cell::Sleep => {
-                let before = values.sleep;
+                let before = values.sleep.clone();
                 tvcontrols::patch(|c| c.sleep = value.clone());
                 tvcontrols::set_sleep_timer(&value, move |done| {
                     if done.is_err() {
                         tvcontrols::patch(|c| c.sleep = before);
-                        toast_later("Couldn't set the sleep timer");
+                        toast_later("Couldn't set the sleep timer", true);
                     }
                 });
                 Outcome::Stay
@@ -749,25 +998,30 @@ impl ControlCenter {
             }
         }
         let tx = cx + (left + row.mark_box + 14.0) * k;
+        let max_text_w = (row.width - 20.0 - row.mark_box - 14.0 - 16.0).max(40.0);
         let name_baseline = if row.sub.is_some() { -5.2 } else { 8.0 };
-        if let Some(text) = d.text(row.name, &NAME) {
+        if let Some(text) = d.text_fit(row.name, &NAME, max_text_w) {
             text.draw_scaled(d, tx, cy + name_baseline * k, k, alpha);
         }
-        if let Some(text) = row.sub.as_deref().and_then(|sub| d.text(sub, &SUB)) {
+        if let Some(text) = row.sub.as_deref().and_then(|sub| d.text_fit(sub, &SUB, max_text_w)) {
             text.draw_scaled(d, tx, cy + 21.2 * k, k, 0.7 * alpha);
         }
     }
 
     fn tile_row<'a>(&'a self, cell: Cell, values: &'a Controls) -> Row<'a> {
-        let (sub, on) = match cell {
-            Cell::Sound => (tvcontrols::sound_label(&values.sound).to_string(), false),
-            Cell::Picture => (tvcontrols::picture_label(&values.picture).to_string(), false),
-            Cell::Sleep => (tvcontrols::sleep_label(&values.sleep), values.sleep != "off"),
-            _ => (clock_label(&self.clock_format).to_string(), self.clock_format != "auto"),
+        let (sub, on, glyph) = match cell {
+            Cell::Sound => {
+                let active_id = tvcontrols::active_output_id(values);
+                let bt_active = tvcontrols::is_bt_sound_output(&values.sound_output);
+                (tvcontrols::active_output_label(values), bt_active, output_glyph(&active_id))
+            }
+            Cell::Picture => (tvcontrols::picture_label(&values.picture).to_string(), false, list_glyph(cell)),
+            Cell::Sleep => (tvcontrols::sleep_label(&values.sleep), values.sleep != "off", list_glyph(cell)),
+            _ => (clock_label(&self.clock_format).to_string(), self.clock_format != "auto", list_glyph(cell)),
         };
         Row {
             width: 2.0 * UNIT + GAP,
-            mark: Mark::Glyph(list_glyph(cell), 40),
+            mark: Mark::Glyph(glyph, 40),
             mark_box: 40.0,
             name: cell_label(cell),
             sub: Some(sub),
@@ -816,9 +1070,15 @@ impl ControlCenter {
         let values = tvcontrols::values();
         let (grown, grow_alpha) = self.grown(CONTROLS_BUTTON, now, &d.look);
         let (left, top) = (DESIGN_W - self.corner.0 - CONTROLS_W, self.corner.1);
+        let max_list_h = (DESIGN_H - top - 44.0).max(OPT_H);
         let menu = self.menu.as_ref().map(|m| (m.cell, m.index, m.lifts.iter().map(|l| l.at(now)).collect::<Vec<f32>>()));
+        let list_data = menu.as_ref().map(|(cell, _, _)| {
+            let items = self.menu_items(*cell, &values);
+            let (placements, total_h) = layout_items(&items);
+            (items, placements, total_h)
+        });
         let morph = self.morph_t(now);
-        let geo = menu.as_ref().map(|(cell, _, _)| geometry(self.grid, *cell, options(*cell).len()));
+        let geo = menu.as_ref().zip(list_data.as_ref()).map(|((cell, _, _), (_, _, total_h))| geometry(self.grid, *cell, total_h.min(max_list_h)));
         let (grid_scale, grid_alpha) = match (morph, menu.is_some()) {
             (Some((true, t)), _) => (1.0 - GRID_SHRINK * ease_out(ramp(t, 0.0, 0.4)), 1.0 - ramp(t, 0.08, 0.4)),
             (Some((false, t)), _) => (1.0 - GRID_SHRINK + GRID_SHRINK * ease_out(ramp(t, 0.2, 1.0)), ramp(t, 0.25, 0.85)),
@@ -855,9 +1115,7 @@ impl ControlCenter {
                 }
             }
         }
-        let (Some((cell, index, lifts)), Some(g)) = (menu, geo) else { return };
-        let list = options(cell);
-        let chosen = self.chosen(cell, &values);
+        let (Some((cell, index, lifts)), Some((list, placements, total_h)), Some(g)) = (menu, list_data, geo) else { return };
         let (lx, ly, fit, list_alpha) = match morph {
             Some((open, t)) => {
                 let at = if open { opening(&g, t) } else { opening(&g, 1.0 - ease_out(ramp(t, 0.0, 0.7))) };
@@ -879,13 +1137,46 @@ impl ControlCenter {
         if list_alpha <= 0.0 {
             return;
         }
-        for (i, (value, label)) in list.iter().enumerate() {
+        let scrolling = total_h > max_list_h;
+        let scroll_y = if scrolling {
+            let focus_cy = placements.get(index).map_or(0.0, |p| p.cy);
+            (focus_cy - max_list_h / 2.0).clamp(0.0, total_h - max_list_h)
+        } else {
+            0.0
+        };
+        if scrolling && morph.is_none() {
+            d.clip(Some((left - 24.0, top - 16.0, CONTROLS_W + 48.0, max_list_h + 32.0)));
+        }
+        for (i, (item, place_at)) in list.iter().zip(placements.iter()).enumerate() {
+            if let Some((title, hy)) = place_at.header {
+                let y = hy - scroll_y;
+                if !scrolling || (y + SECTION_H >= -8.0 && y <= max_list_h + 8.0) {
+                    let (hx, hcy) = grown.at(left + lx + fit * 22.0, top + ly + fit * (y + SECTION_H - 9.0));
+                    if let Some(text) = d.text(title, &SECTION) {
+                        text.draw_scaled(d, hx, hcy, fit * grown.s, 0.62 * grow_alpha * list_alpha);
+                    }
+                }
+            }
+            let item_cy = place_at.cy - scroll_y;
+            if scrolling && (item_cy + OPT_H < -16.0 || item_cy - OPT_H > max_list_h + 16.0) {
+                continue;
+            }
             let f = lifts.get(i).copied().unwrap_or(if i == index { 1.0 } else { 0.0 });
-            let (cx, cy) = grown.at(left + lx + fit * CONTROLS_W / 2.0, top + ly + fit * (i as f32 * (OPT_H + OPT_GAP) + OPT_H / 2.0));
+            let (cx, cy) = grown.at(left + lx + fit * CONTROLS_W / 2.0, top + ly + fit * item_cy);
             let k = fit * grown.s * (1.0 + (PRESS_LIFT - 1.0) * f);
             Self::glass(d, cx, cy, CONTROLS_W * k, OPT_H * k, f, grow_alpha * list_alpha);
-            let row = Row { width: CONTROLS_W, mark: Mark::Glyph(list_glyph(cell), 34), mark_box: 34.0, name: label, sub: None, ink: if *value == chosen { ACCENT_ON } else { GLYPH_INK } };
+            let row = Row {
+                width: CONTROLS_W,
+                mark: Mark::Glyph(item.glyph, 34),
+                mark_box: 34.0,
+                name: &item.label,
+                sub: item.sub.clone(),
+                ink: if item.active { ACCENT_ON } else { GLYPH_INK },
+            };
             Self::row_inside(d, &row, cx, cy, k, grow_alpha * list_alpha);
+        }
+        if scrolling && morph.is_none() {
+            d.clip(None);
         }
     }
 
@@ -954,7 +1245,7 @@ impl ControlCenter {
             Kind::Controls => {
                 let focused = match &self.menu {
                     Some(menu) => {
-                        let label = options(menu.cell).get(menu.index).map(|o| o.1.clone()).unwrap_or_default();
+                        let label = self.menu_items(menu.cell, &tvcontrols::values()).get(menu.index).map(|o| o.label.clone()).unwrap_or_default();
                         json!({"part": "option", "label": label, "index": menu.index, "in": cell_label(menu.cell)})
                     }
                     None => json!({"part": "control", "label": cell_label(cell_at(self.grid, self.row, self.x).0), "row": self.row}),
@@ -1025,11 +1316,12 @@ fn backlight_fill_pixels(pw: usize, ph: usize, part: f32, px: f32) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tvcontrols::BtDevice;
 
     #[test]
     fn closing_shrinks_toward_its_button_and_fades_before_it_goes() {
         let look = Look::defaults();
-        let mut panel = ControlCenter::fresh(Kind::Controls, "auto", 0);
+        let mut panel = ControlCenter::fresh(Kind::Controls, "auto", SoundConfig::default(), 0);
         panel.close(1000, &look);
         let half = 1000 + look.cc_close_ms as u32 / 2;
         assert_eq!(panel.grown(CONTROLS_BUTTON, 1000, &look).1, 1.0);
@@ -1053,7 +1345,7 @@ mod tests {
     }
 
     fn panel() -> ControlCenter {
-        ControlCenter::fresh(Kind::Controls, "auto", 0)
+        ControlCenter::fresh(Kind::Controls, "auto", SoundConfig::default(), 0)
     }
 
     fn press(panel: &mut ControlCenter, keys: &[Key], now: u32) -> Outcome {
@@ -1063,7 +1355,72 @@ mod tests {
     #[test]
     fn every_sleep_time_offered_is_one_the_tv_takes_and_the_list_is_no_longer_than_picture_modes() {
         assert!(SLEEP_CHOICES.iter().all(|m| crate::root::SLEEP_MINUTES.contains(m)));
-        assert!(options(Cell::Sleep).len() <= options(Cell::Picture).len());
+        let p = panel();
+        let values = tvcontrols::values();
+        assert!(p.menu_items(Cell::Sleep, &values).len() <= p.menu_items(Cell::Picture, &values).len());
+    }
+
+    #[test]
+    fn sound_menu_prioritizes_outputs_and_only_shows_sound_modes_in_a_separate_section_when_configured() {
+        let mut values = tvcontrols::values();
+        values.sound_output = "external_arc".into();
+        values.bt_devices = vec![BtDevice { address: "30:7a:d2:34:90:61".into(), name: "Vincent's AirPods(61)".into(), state: "disconnected".into() }];
+
+        let default_panel = panel();
+        let items = default_panel.menu_items(Cell::Sound, &values);
+        let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
+        assert_eq!(labels, ["TV Speakers", "HDMI ARC", "Vincent's AirPods(61)"]);
+        assert!(items.iter().all(|i| i.kind == OptionKind::Output && i.section.is_none()));
+        assert!(items[1].active && !items[0].active && !items[2].active);
+
+        let with_modes = ControlCenter::fresh(
+            Kind::Controls,
+            "auto",
+            SoundConfig { outputs: None, bt_names: Vec::new(), modes: vec!["standard".into(), "movie".into()] },
+            0,
+        );
+        let items = with_modes.menu_items(Cell::Sound, &values);
+        let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
+        assert_eq!(labels, ["TV Speakers", "HDMI ARC", "Vincent's AirPods(61)", "Standard", "Cinema"]);
+        assert_eq!(items[0].section, Some("AUDIO OUTPUT"));
+        assert_eq!(items[1].section, None);
+        assert_eq!(items[3].section, Some("SOUND MODE"));
+        assert_eq!(items[3].kind, OptionKind::SoundMode);
+        let (placements, total_h) = layout_items(&items);
+        assert!(placements[3].cy - placements[2].cy > OPT_H + OPT_GAP + SECTION_H);
+        assert!(total_h > 5.0 * OPT_H);
+    }
+
+    #[test]
+    fn picking_a_bluetooth_output_starts_connecting_and_wired_outputs_switch_immediately() {
+        tvcontrols::patch(|c| {
+            c.sound_output = "tv_speaker".into();
+            c.sound = "standard".into();
+            c.bt_devices = vec![BtDevice { address: "30:7a:d2:34:90:61".into(), name: "Vincent's AirPods(61)".into(), state: "disconnected".into() }];
+        });
+        let mut p = ControlCenter::fresh(
+            Kind::Controls,
+            "auto",
+            SoundConfig { outputs: None, bt_names: Vec::new(), modes: vec!["standard".into(), "movie".into()] },
+            0,
+        );
+        // Open Sound menu: starts on active output (TV Speakers, index 0)
+        press(&mut p, &[Key::Ok], 0);
+        assert_eq!(p.menu.as_ref().map(|m| m.index), Some(0));
+        // Move to HDMI ARC (index 1) and pick it
+        assert_eq!(press(&mut p, &[Key::Down, Key::Ok], 1000), Outcome::Stay);
+        assert_eq!(tvcontrols::values().sound_output, "external_arc");
+        // Re-open Sound menu after morph closes: starts on active output (HDMI ARC, index 1)
+        press(&mut p, &[Key::Ok], 2000);
+        assert_eq!(p.menu.as_ref().map(|m| m.index), Some(1));
+        // Move down to AirPods (index 2) and pick it
+        assert_eq!(press(&mut p, &[Key::Down, Key::Ok], 3000), Outcome::Toast("Connecting to Vincent's AirPods(61)".into(), false));
+        assert_eq!(tvcontrols::values().sound_output, "bt_soundbar");
+        assert_eq!(tvcontrols::values().bt_devices[0].state, "connecting");
+        // Re-open, move down past outputs into Sound Modes (Cinema, index 4) and pick it
+        press(&mut p, &[Key::Ok], 4000);
+        assert_eq!(press(&mut p, &[Key::Down, Key::Down, Key::Ok], 5000), Outcome::Stay);
+        assert_eq!(tvcontrols::values().sound, "movie");
     }
 
     #[test]
@@ -1105,7 +1462,7 @@ mod tests {
 
     #[test]
     fn quick_settings_sits_closer_to_the_corner_than_control_center() {
-        let (quick, home) = (ControlCenter::quick(0), panel());
+        let (quick, home) = (ControlCenter::quick(SoundConfig::default(), 0), panel());
         assert!(quick.corner.0 < home.corner.0 && quick.corner.1 < home.corner.1);
     }
 
@@ -1132,7 +1489,7 @@ mod tests {
 
     #[test]
     fn inputs_open_the_one_chosen_and_up_past_the_first_closes() {
-        let mut p = ControlCenter::fresh(Kind::Inputs(Vec::new()), "auto", 0);
+        let mut p = ControlCenter::fresh(Kind::Inputs(Vec::new()), "auto", SoundConfig::default(), 0);
         *p.inputs.lock().unwrap() = Some(vec![
             Input { app_id: "com.webos.app.livetv".into(), label: "Live TV".into(), icon: "tv.png".into() },
             Input { app_id: "com.webos.app.hdmi1".into(), label: "Chromecast".into(), icon: "HDMI_1.png".into() },

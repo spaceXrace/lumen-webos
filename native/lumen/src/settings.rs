@@ -43,6 +43,9 @@ pub struct Settings {
     pub home_preview: bool,
     pub guide_preview: bool,
     pub preview_sound: bool,
+    pub sound_outputs: Option<Vec<String>>,
+    pub sound_bt_names: Vec<(String, String)>,
+    pub sound_modes: Vec<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -99,6 +102,9 @@ impl Settings {
             home_preview: false,
             guide_preview: false,
             preview_sound: false,
+            sound_outputs: None,
+            sound_bt_names: Vec::new(),
+            sound_modes: Vec::new(),
         }
     }
 
@@ -172,6 +178,28 @@ impl Settings {
             preview_sound: saved["guideSound"].as_bool() == Some(true),
             idle_seconds: saved["idleSeconds"].as_u64().filter(|s| [0, 30, 60, 120, 300].contains(s)).map_or(defaults.idle_seconds, |s| s as u32),
             dock_hide_seconds: saved["dockHideSeconds"].as_u64().filter(|s| [0, 10, 30, 60].contains(s)).map_or(defaults.dock_hide_seconds, |s| s as u32),
+            sound_outputs: strings(&saved["soundOutputs"]).map(|list| {
+                list.into_iter()
+                    .filter(|id| crate::root::SOUND_OUTPUTS.contains(&id.as_str()) || crate::tvcontrols::bt_address_of(id).is_some())
+                    .collect::<Vec<_>>()
+            }).filter(|list| !list.is_empty()),
+            sound_bt_names: saved["soundBtNames"]
+                .as_object()
+                .map(|map| {
+                    map.iter()
+                        .filter_map(|(k, v)| {
+                            let name = v.as_str().map(str::trim).filter(|n| !n.is_empty())?;
+                            crate::tvcontrols::bt_address_of(k)?;
+                            Some((k.clone(), name.to_string()))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+            sound_modes: strings(&saved["soundModes"])
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|m| crate::root::SOUND_MODES.contains(&m.as_str()))
+                .collect(),
         })
     }
 }
@@ -233,6 +261,17 @@ mod tests {
         assert_eq!((saved.saver_immich, saved.saver_sources.as_str(), saved.saver_seconds, saved.immich_recent_days, saved.saver_forecast), (true, "immich:recent|immich:favorites", 60, 90, Forecast::Large));
         let odd = Settings::parse(r#"{"ambient":"/etc/passwd","ambientSeconds":7,"immichRecentDays":1000,"ambientOn":true}"#).unwrap();
         assert_eq!((odd.saver_immich, odd.saver_sources.as_str(), odd.saver_seconds, odd.immich_recent_days), (true, "immich:recent", 30, 180));
+    }
+
+    #[test]
+    fn sound_outputs_and_modes_are_validated_and_modes_default_to_off() {
+        let defaults = Settings::parse("{}").unwrap();
+        assert_eq!(defaults.sound_outputs, None);
+        assert!(defaults.sound_modes.is_empty());
+        let saved = Settings::parse(r#"{"soundOutputs":["tv_speaker","external_arc","bt:30:7a:d2:34:90:61","bad"],"soundBtNames":{"bt:30:7a:d2:34:90:61":"AirPods","bad":"x"},"soundModes":["standard","movie","garbage"]}"#).unwrap();
+        assert_eq!(saved.sound_outputs, Some(vec!["tv_speaker".into(), "external_arc".into(), "bt:30:7a:d2:34:90:61".into()]));
+        assert_eq!(saved.sound_bt_names, [("bt:30:7a:d2:34:90:61".into(), "AirPods".into())]);
+        assert_eq!(saved.sound_modes, ["standard", "movie"]);
     }
 
     #[test]

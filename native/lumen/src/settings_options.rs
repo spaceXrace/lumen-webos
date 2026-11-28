@@ -1,4 +1,6 @@
+use crate::root::{SOUND_MODES, SOUND_OUTPUTS};
 use crate::settings_tv::{side_title, Immich, SideApps, Test, TvState};
+use crate::tvcontrols::{self, BtDevice, DEFAULT_SOUND_OUTPUTS};
 use serde_json::{json, Value};
 
 pub const HOUSE: &str = "M3 11.5 12 4l9 7.5M5.5 9.8V20h13V9.8M10 20v-6h4v6";
@@ -6,6 +8,7 @@ pub const GUIDE: &str = "M3.5 5.5h17v13h-17zM3.5 9.5h17M9 9.5v9";
 pub const PICTURE: &str = "M3.5 5.5h17v11h-17zM8 20h8M12 16.5V20";
 pub const MOON: &str = "M20.5 14.2A8.5 8.5 0 0 1 9.8 3.5a8.5 8.5 0 1 0 10.7 10.7z";
 pub const SUN: &str = "M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4";
+pub const SPEAKER: &str = "M4 9.5h3.5L12 6v12l-4.5-3.5H4zM15.5 9a4 4 0 0 1 0 6M18 6.5a8 8 0 0 1 0 11";
 pub const CONTRAST: &str = "M12 3.5a8.5 8.5 0 1 0 0 17 8.5 8.5 0 0 0 0-17zM12 3.5v17M12 7.5h4.5M12 11.5h6.5M12 15.5h5";
 pub const IMAGE: &str = "M3.5 5h17v14h-17zM3.5 15.5l5-5 4 4 3-3 5 5M15.5 9.3a.8.8 0 1 0 0-.1";
 pub const GLOBE: &str = "M12 3.5a8.5 8.5 0 1 0 0 17 8.5 8.5 0 0 0 0-17zM3.5 12h17M12 3.5c-2.6 2.4-3.8 5.2-3.8 8.5s1.2 6.1 3.8 8.5c2.6-2.4 3.8-5.2 3.8-8.5S14.6 5.9 12 3.5z";
@@ -36,6 +39,7 @@ pub enum Group {
     Wallpaper,
     Screensaver,
     Brightness,
+    Sound,
     Appearance,
     Photos,
     Region,
@@ -45,12 +49,13 @@ pub enum Group {
     System,
 }
 
-pub const GROUPS: [(Group, &str, &str); 12] = [
+pub const GROUPS: [(Group, &str, &str); 13] = [
     (Group::Home, "Home Screen", HOUSE),
     (Group::LiveTv, "Live TV", GUIDE),
     (Group::Wallpaper, "Wallpaper", PICTURE),
     (Group::Screensaver, "Screensaver", MOON),
     (Group::Brightness, "Brightness", SUN),
+    (Group::Sound, "Sound", SPEAKER),
     (Group::Appearance, "Appearance", CONTRAST),
     (Group::Photos, "Immich", IMAGE),
     (Group::Region, "Region", GLOBE),
@@ -118,6 +123,7 @@ pub struct Facts<'a> {
     pub busy: &'a str,
     pub side: Option<&'a SideApps>,
     pub immich: &'a Immich,
+    pub bt_audio: &'a [BtDevice],
     pub cities: &'a [City],
     pub dev: bool,
 }
@@ -279,6 +285,44 @@ pub fn options(config: &Value, facts: &Facts) -> Vec<Opt> {
         kept.extend(schedule);
         r.out = kept;
     }
+
+    let output_choices = sound_output_choices(c, facts.bt_audio);
+    let selected_outputs = selected_sound_outputs(c, facts.bt_audio);
+    let output_picks: Vec<usize> = output_choices.iter().enumerate().filter_map(|(i, (id, _))| selected_outputs.contains(id).then_some(i)).collect();
+    let output_value = if output_picks.len() == 1 { output_choices[output_picks[0]].1.clone() } else { format!("{} selected", output_picks.len()) };
+    r.out.push(Opt {
+        id: "sound-outputs",
+        group: Group::Sound,
+        label: "Audio outputs".into(),
+        description: "Which audio outputs appear in Control Center and Quick Settings. Paired Bluetooth speakers and headphones appear here automatically once paired in TV Settings.".into(),
+        value: output_value,
+        kind: Kind::List {
+            labels: output_choices.iter().map(|(_, label)| label.clone()).collect(),
+            values: output_choices.iter().map(|(id, _)| json!(id)).collect(),
+            at: output_picks.first().copied().unwrap_or(0),
+            picks: Some(output_picks),
+        },
+    });
+    let selected_modes = selected_sound_modes(c);
+    let mode_picks: Vec<usize> = SOUND_MODES.iter().enumerate().filter_map(|(i, m)| selected_modes.iter().any(|s| s == m).then_some(i)).collect();
+    let mode_value = match mode_picks.len() {
+        0 => "Off".to_string(),
+        1 => tvcontrols::sound_label(SOUND_MODES[mode_picks[0]]).to_string(),
+        n => format!("{n} shown"),
+    };
+    r.out.push(Opt {
+        id: "sound-modes",
+        group: Group::Sound,
+        label: "Sound modes".into(),
+        description: "Optional TV sound modes shown in a separate section below your audio outputs. Off by default.".into(),
+        value: mode_value,
+        kind: Kind::List {
+            labels: SOUND_MODES.iter().map(|m| tvcontrols::sound_label(m).to_string()).collect(),
+            values: SOUND_MODES.iter().map(|m| json!(m)).collect(),
+            at: mode_picks.first().copied().unwrap_or(0),
+            picks: Some(mode_picks),
+        },
+    });
 
     r.switch("reduce-motion", Group::Appearance, "Reduce motion", "Focus, rows and panels change at once, without sliding, fading or zooming.", "reduceMotion", false);
     r.switch("liquid-glass", Group::Appearance, "Liquid glass", "The glass bends the picture behind it at its edges, with a faint colour fringe, on the app bar and every glass button.", "liquidGlass", true);
@@ -445,12 +489,88 @@ pub fn switched(id: &str, config: &Value) -> Option<Vec<(String, Value)>> {
     Some(vec![(key.to_string(), json!(!flag(config, key, default)))])
 }
 
-pub fn chosen(opt: &Opt, index: usize, config: &Value, cities: &[City]) -> Result<Vec<(String, Value)>, String> {
+fn sound_output_choices(config: &Value, bt_audio: &[BtDevice]) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = SOUND_OUTPUTS.iter().map(|id| (id.to_string(), tvcontrols::sound_output_label(id).to_string())).collect();
+    for d in bt_audio {
+        let id = tvcontrols::bt_output_id(&d.address);
+        if !out.iter().any(|(existing, _)| existing == &id) {
+            out.push((id, d.name.clone()));
+        }
+    }
+    if let Some(saved) = config["soundOutputs"].as_array() {
+        for item in saved.iter().filter_map(Value::as_str) {
+            if let Some(addr) = tvcontrols::bt_address_of(item) {
+                let id = tvcontrols::bt_output_id(addr);
+                if !out.iter().any(|(existing, _)| existing == &id) {
+                    let name = config["soundBtNames"][&id].as_str().map(str::trim).filter(|n| !n.is_empty()).map(String::from).unwrap_or_else(|| format!("Bluetooth ({addr})"));
+                    out.push((id, name));
+                }
+            }
+        }
+    }
+    out
+}
+
+fn selected_sound_outputs(config: &Value, bt_audio: &[BtDevice]) -> Vec<String> {
+    if let Some(saved) = config["soundOutputs"].as_array() {
+        let list: Vec<String> = saved
+            .iter()
+            .filter_map(Value::as_str)
+            .filter(|id| SOUND_OUTPUTS.contains(id) || tvcontrols::bt_address_of(id).is_some())
+            .map(String::from)
+            .collect();
+        if !list.is_empty() {
+            return list;
+        }
+    }
+    DEFAULT_SOUND_OUTPUTS.iter().map(|id| id.to_string()).chain(bt_audio.iter().map(|d| tvcontrols::bt_output_id(&d.address))).collect()
+}
+
+fn selected_sound_modes(config: &Value) -> Vec<String> {
+    config["soundModes"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice)
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|m| SOUND_MODES.contains(m))
+        .map(String::from)
+        .collect()
+}
+
+pub fn chosen(opt: &Opt, index: usize, config: &Value, cities: &[City], bt_audio: &[BtDevice]) -> Result<Vec<(String, Value)>, String> {
     let Kind::List { values, .. } = &opt.kind else { return Ok(Vec::new()) };
     let Some(value) = values.get(index).cloned() else { return Ok(Vec::new()) };
     let v = value.as_str().unwrap_or("").to_string();
     let one = |key: &str, value: Value| Ok(vec![(key.to_string(), value)]);
     match opt.id {
+        "sound-outputs" => {
+            let mut picks = selected_sound_outputs(config, bt_audio);
+            if picks.contains(&v) {
+                if picks.len() == 1 {
+                    return Err("Keep at least one output".into());
+                }
+                picks.retain(|k| *k != v);
+            } else {
+                picks.push(v);
+            }
+            let choices = sound_output_choices(config, bt_audio);
+            let ordered: Vec<String> = choices.iter().filter_map(|(id, _)| picks.contains(id).then(|| id.clone())).collect();
+            let mut names = config["soundBtNames"].as_object().cloned().unwrap_or_default();
+            for d in bt_audio {
+                names.insert(tvcontrols::bt_output_id(&d.address), json!(d.name));
+            }
+            Ok(vec![("soundOutputs".into(), json!(ordered)), ("soundBtNames".into(), Value::Object(names))])
+        }
+        "sound-modes" => {
+            let mut picks = selected_sound_modes(config);
+            if picks.contains(&v) {
+                picks.retain(|k| *k != v);
+            } else {
+                picks.push(v);
+            }
+            let ordered: Vec<String> = SOUND_MODES.iter().filter_map(|m| picks.iter().any(|p| p == m).then(|| m.to_string())).collect();
+            one("soundModes", json!(ordered))
+        }
         "weather-country" => {
             let known = cities.iter().any(|c| c.code == v);
             let city = if v == text(config, "weatherCountry", "") || !known { json!(text(config, "weatherCity", "")) } else { json!("") };
@@ -552,7 +672,7 @@ mod tests {
     use super::*;
 
     fn facts<'a>(immich: &'a Immich, cities: &'a [City]) -> Facts<'a> {
-        Facts { tv: None, tv_failed: true, busy: "", side: None, immich, cities, dev: false }
+        Facts { tv: None, tv_failed: true, busy: "", side: None, immich, bt_audio: &[], cities, dev: false }
     }
 
     fn find<'a>(all: &'a [Opt], id: &str) -> &'a Opt {
@@ -616,9 +736,9 @@ mod tests {
         let cities = [City { name: "Leeds".into(), code: "GB".into(), country: "United Kingdom".into() }, City { name: "Paris".into(), code: "FR".into(), country: "France".into() }];
         let config = json!({"weatherCity": "Leeds", "weatherCountry": "GB"});
         let all = options(&config, &facts(&immich, &cities));
-        assert_eq!(chosen(find(&all, "home-forecast"), 1, &config, &cities), Ok(vec![("homeForecast".into(), json!(true)), ("homeForecastSize".into(), json!("small"))]));
-        assert_eq!(chosen(find(&all, "first-row"), 0, &config, &cities), Ok(vec![("firstRow".into(), json!(5))]));
-        assert_eq!(chosen(find(&all, "weather-country"), 2, &config, &cities), Ok(vec![("weatherCountry".into(), json!("FR")), ("weatherCity".into(), json!(""))]));
+        assert_eq!(chosen(find(&all, "home-forecast"), 1, &config, &cities, &[]), Ok(vec![("homeForecast".into(), json!(true)), ("homeForecastSize".into(), json!("small"))]));
+        assert_eq!(chosen(find(&all, "first-row"), 0, &config, &cities, &[]), Ok(vec![("firstRow".into(), json!(5))]));
+        assert_eq!(chosen(find(&all, "weather-country"), 2, &config, &cities, &[]), Ok(vec![("weatherCountry".into(), json!("FR")), ("weatherCity".into(), json!(""))]));
         assert_eq!(switched("show-weather", &config), Some(vec![("showWeather".into(), json!(false))]));
     }
 
@@ -631,7 +751,7 @@ mod tests {
         assert_eq!(labels, &["Not set", "Auto", "Paris"]);
         let anywhere = json!({});
         let all = options(&anywhere, &facts(&immich, &cities));
-        assert_eq!(chosen(find(&all, "weather-city"), 2, &anywhere, &cities), Ok(vec![("weatherCity".into(), json!("Leeds")), ("weatherCountry".into(), json!("GB"))]));
+        assert_eq!(chosen(find(&all, "weather-city"), 2, &anywhere, &cities, &[]), Ok(vec![("weatherCity".into(), json!("Leeds")), ("weatherCountry".into(), json!("GB"))]));
     }
 
     #[test]
@@ -640,8 +760,24 @@ mod tests {
         let config = json!({"ambientOn": true, "saverShow": "immich", "ambient": "immich:recent"});
         let all = options(&config, &facts(&immich, &[]));
         let sources = find(&all, "ambient");
-        assert_eq!(chosen(sources, 0, &config, &[]), Err("Keep at least one source".into()));
-        assert_eq!(chosen(sources, 3, &config, &[]), Ok(vec![("ambient".into(), json!("immich:recent|immich:favorites"))]));
+        assert_eq!(chosen(sources, 0, &config, &[], &[]), Err("Keep at least one source".into()));
+        assert_eq!(chosen(sources, 3, &config, &[], &[]), Ok(vec![("ambient".into(), json!("immich:recent|immich:favorites"))]));
+    }
+
+    #[test]
+    fn sound_settings_default_to_outputs_plus_paired_bluetooth_and_no_sound_modes() {
+        let immich = Immich::default();
+        let bt = [BtDevice { address: "30:7a:d2:34:90:61".into(), name: "Vincent's AirPods(61)".into(), state: "disconnected".into() }];
+        let config = json!({});
+        let all = options(&config, &Facts { bt_audio: &bt, ..facts(&immich, &[]) });
+        let outputs = find(&all, "sound-outputs");
+        assert_eq!(outputs.value, "3 selected");
+        let modes = find(&all, "sound-modes");
+        assert_eq!(modes.value, "Off");
+        assert_eq!(chosen(modes, 2, &config, &[], &bt), Ok(vec![("soundModes".into(), json!(["movie"]))]));
+        let one_only = json!({"soundOutputs": ["tv_speaker"]});
+        let all_one = options(&one_only, &Facts { bt_audio: &bt, ..facts(&immich, &[]) });
+        assert_eq!(chosen(find(&all_one, "sound-outputs"), 0, &one_only, &[], &bt), Err("Keep at least one output".into()));
     }
 
     #[test]
