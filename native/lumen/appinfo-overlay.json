@@ -1,6 +1,6 @@
 {
   "id": "com.samrenfrew.lumen.native.overlay",
-  "version": "3.0.0",
+  "version": "3.1.1",
   "vendor": "samrenfrew",
   "type": "native",
   "main": "lumen-overlay",
