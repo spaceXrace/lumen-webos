@@ -2,7 +2,13 @@
 
 Lumen Native is a tvOS-style home screen for a rooted LG webOS TV. It is a native app, written in Rust and drawn with OpenGL. It replaces Lumen, the web app that came before it, and does what that app did, on far less of the TV's memory and graphics power.
 
-This repository is a personal fork of [ammar027/lumen-webos](https://github.com/ammar027/lumen-webos), which is built on [partridgeworks/webos-launcher](https://github.com/partridgeworks/webos-launcher) (MIT). Changes here are not sent back to either project.
+This repository is a personal fork of [samrenfrew/lumen-webos](https://github.com/samrenfrew/lumen-webos) (which itself was forked from [ammar027/lumen-webos](https://github.com/ammar027/lumen-webos), built on [partridgeworks/webos-launcher](https://github.com/partridgeworks/webos-launcher), MIT).
+
+### What this fork adds
+
+- **Improved Quick Settings / Control Center Sound menu.** Replaces the old sound mode picker with an audio output switcher (TV speakers, external outputs, and paired Bluetooth speakers or headphones).
+- **Settings > Control Center.** Choose which audio outputs and optional TV sound modes appear in Control Center and Quick Settings.
+- **Bluetooth reconnect banner suppression.** Option in Settings > System to suppress LG's reconnect prompt for Bluetooth audio devices.
 
 ## Why it moved to native
 
@@ -38,12 +44,12 @@ Lumen Native is built for this one TV: its graphics chip, its SDL and its system
 - **Liquid glass.** The app bar and glass buttons bend the wallpaper at their edges. Settings > Appearance turns it off.
 - **Live TV.** A row of aerial channels with what is on now and next, and a live picture of the channel in focus. The Guide and the Full guide, with typed channel numbers. Settings > Channels picks and orders the row.
 - **Guide over Live TV.** A narrow channel guide over the Live TV picture. LIST opens it on Now, GUIDE opens the Full guide.
-- **Control Center and Inputs.** Sound, picture, backlight, Eye Comfort, a sleep timer, the screensaver and the TV's inputs.
-- **Quick Settings.** Control Center over any app, on the remote's gear button.
+- **Control Center and Inputs.** Sound (audio output switching including paired Bluetooth devices, plus optional sound modes), picture, backlight, Eye Comfort, a sleep timer, the screensaver and the TV's inputs.
+- **Quick Settings.** Control Center over any app, on the remote's gear button, with the improved Sound menu.
 - **Dock over apps.** Home over an app brings up your app bar over it. OK opens an app, Down or a second Home opens Lumen.
 - **Screensaver.** Your wallpaper pictures, or your own photos from an [Immich](https://immich.app/) server, with a large clock and the weather. Portrait photos show in pairs, and each photo slowly grows so nothing stays still. It can dim the backlight.
 - **Screensaver over apps.** The same screensaver over the app you are watching, in LG's screensaver's place, so a key takes you back to where you left off. Home closes it.
-- **Settings.** Wallpapers (Landscapes and Art, each with its title and credit), Immich, the brightness schedule for each part of the day, the side apps, Home and Power, Privacy (withdraws LG's data agreements and blocks its ad servers), TV scripts and backup.
+- **Settings.** Wallpapers (Landscapes and Art, each with its title and credit), Immich, the brightness schedule for each part of the day, Control Center, the side apps, Home and Power, Privacy (withdraws LG's data agreements and blocks its ad servers), TV scripts and backup.
 
 ### Left out from the web Lumen
 
@@ -71,12 +77,12 @@ These screenshots come from the TV. The wallpaper is "Amanhecer no Hercules" by 
 You need a rooted LG TV with the [Homebrew Channel](https://www.webosbrew.org/), with root turned on. Lumen Native runs its TV commands as root, so it does not work without it.
 
 1. Open the Homebrew Channel on the TV, then its settings.
-2. Add this repository URL: `https://raw.githubusercontent.com/samrenfrew/lumen-webos/hbc-repo/stable/apps.json`
+2. Add this repository URL: `https://raw.githubusercontent.com/spaceXrace/lumen-webos/hbc-repo/stable/apps.json`
 3. Install **Lumen Native** from the Channel's app list. On the TV it is called "Home".
 4. Open it, then go to Settings > System > TV scripts and press OK. This puts the scripts Lumen Native needs on the TV and starts them. They start again at each boot.
 5. Optional: in Settings > Side apps, turn on Lumen Overlay. It brings the Guide over Live TV, Quick Settings, the screensaver over apps and the Dock, each with its own switch. It does not show in the TV's app list. The remote's buttons and the screensaver open it.
 
-The [releases page](https://github.com/samrenfrew/lumen-webos/releases) also has each `.ipk`. You can install one with [Dev Manager](https://github.com/webosbrew/dev-manager-desktop/releases) or `ares-install`.
+The [releases page](https://github.com/spaceXrace/lumen-webos/releases) also has each `.ipk`. You can install one with [Dev Manager](https://github.com/webosbrew/dev-manager-desktop/releases) or `ares-install`.
 
 The public build has no third-party app logos and no SF font. Apps without an icon get a plain tile, and the text uses LG's own font.
 
@@ -112,7 +118,7 @@ The web Lumen runs in the TV's web engine, so it should work on more webOS TVs t
 
 ## Found a bug?
 
-Please [open an issue](https://github.com/samrenfrew/lumen-webos/issues). Say:
+Please [open an issue](https://github.com/spaceXrace/lumen-webos/issues). Say:
 
 - your TV model and webOS version,
 - which Lumen and which version (the Homebrew Channel's app list shows it),
@@ -195,7 +201,7 @@ The TV's graphics chip and memory shaped every choice in this project.
 
 ## Credits
 
-Lumen was first made by [ammar027](https://github.com/ammar027/lumen-webos), on top of [partridgeworks/webos-launcher](https://github.com/partridgeworks/webos-launcher) (MIT).
+Lumen Native is built by [samrenfrew](https://github.com/samrenfrew/lumen-webos), forked from [ammar027/lumen-webos](https://github.com/ammar027/lumen-webos) on top of [partridgeworks/webos-launcher](https://github.com/partridgeworks/webos-launcher) (MIT).
 
 Other projects gave ideas or code. Thank you to their authors.
 
