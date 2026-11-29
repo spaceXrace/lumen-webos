@@ -65,6 +65,8 @@ WEB="com.samrenfrew.lumen com.samrenfrew.lumen.guide com.samrenfrew.lumen.quick"
 RETIRE="$HH/retire-web"              # there while the web Lumen waits for a restart to be uninstalled
 SAVER_COPY="$HH/saver-app"           # the side app with LG's screensaver id, mounted over LG's screensaver folder
 SAVER_FLAG="$HH/saver-mount"         # there while the screensaver mount is on; the guard mounts again at each boot
+BT_RECONNECT_FLAG="$HH/no-bt-reconnect"   # suppresses webOS's "connect to previously connected Bluetooth device again?" prompt
+BT_AUDIO_DB="${BT_AUDIO_DB:-/var/lib/bluetooth-audio/paired_audio_device_list.json}"
 BLOCK_SCHEMA=/etc/palm/schemas/sam/applicationManager.blockSystemApp.schema
 LOADED="${LOADED:-/tmp/lumen-poweron.loaded}"   # what bootd read at this boot (written once per boot by the guard): an app id or "off"
 REASONS="remoteKey localKey micomPower wakeOnLan wakeOnWiFi"
@@ -154,6 +156,7 @@ do_state () {
   elif [ -f "$SAVER_FLAG" ]; then echo saver=broken
   else echo saver=off; fi
   for f in $OVERLAY_FEATURES; do if [ -f "$HH/overlay-$f-off" ]; then echo "overlay_$f=off"; else echo "overlay_$f=on"; fi; done
+  if [ -f "$BT_RECONNECT_FLAG" ]; then echo bt_reconnect_suppress=on; else echo bt_reconnect_suppress=off; fi
 }
 
 lghome_pids () {   # LG's own Home: the Flutter runner given its id (webOS 25), or its own program on older firmware
@@ -443,6 +446,7 @@ do_guard () {
     rm -f "$OVERRIDE" "$OVR_SUM" "$STOCK_SUM"; sync
     log "guard: LG's $STOCK changed (firmware update?): power-on copy removed; run power-on on again"
   fi
+  [ -f "$BT_RECONNECT_FLAG" ] && clear_bt_last_soundout
 }
 
 web_named () { case " $WEB " in *" $1 "*) [ -n "$1" ] ;; *) false ;; esac; }
@@ -495,6 +499,44 @@ overlay_feature () {
   say "overlay $1: $2"
 }
 
+clear_bt_last_soundout () {
+  [ -f "$BT_AUDIO_DB" ] || return 0
+  grep -q '"isLastSoundOutBluetooth"[[:space:]]*:[[:space:]]*true' "$BT_AUDIO_DB" 2>/dev/null || return 0
+  if command -v python3 >/dev/null 2>&1; then
+    python3 - "$BT_AUDIO_DB" <<'PY' 2>/dev/null
+import json, os, sys
+p = sys.argv[1]
+with open(p) as f:
+    d = json.load(f)
+if d.get('isLastSoundOutBluetooth'):
+    d['isLastSoundOutBluetooth'] = False
+    tmp = p + '.tmp'
+    with open(tmp, 'w') as f:
+        json.dump(d, f, indent=4)
+    os.replace(tmp, p)
+PY
+  else
+    sed 's/"isLastSoundOutBluetooth"[[:space:]]*:[[:space:]]*true/"isLastSoundOutBluetooth": false/g' "$BT_AUDIO_DB" > "$BT_AUDIO_DB.tmp" && mv -f "$BT_AUDIO_DB.tmp" "$BT_AUDIO_DB"
+  fi
+}
+
+bt_reconnect_suppress () {
+  case "$1" in
+    on)
+      touch "$BT_RECONNECT_FLAG"
+      clear_bt_last_soundout
+      sync
+      say "Bluetooth reconnect prompt suppressed"
+      ;;
+    off)
+      rm -f "$BT_RECONNECT_FLAG"
+      sync
+      say "Bluetooth reconnect prompt restored"
+      ;;
+    *) echo "usage: bt-reconnect-suppress on|off"; return 2 ;;
+  esac
+}
+
 case "$1" in
   check) do_check ;;
   status) do_status ;;
@@ -505,6 +547,7 @@ case "$1" in
   retire-web) retire_web ;;
   retire-side) retire_side ;;
   overlay) overlay_feature "$2" "$3" ;;
+  bt-reconnect-suppress) bt_reconnect_suppress "$2" ;;
   lg-home) lg_home ;;
   lg-home-return) lg_home_return ;;
   guard) do_guard ;;

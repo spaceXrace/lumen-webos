@@ -31,7 +31,7 @@ const BOOT_HOOK: &str = "/var/lib/webosbrew/init.d/60-homehook";
 const DEV_APPS: &str = "/media/developer/apps/usr/palm/applications";
 const WEB_APPS: [&str; 3] = ["com.samrenfrew.lumen", "com.samrenfrew.lumen.guide", "com.samrenfrew.lumen.quick"];
 pub const SIDE_APPS: [&str; 1] = ["com.samrenfrew.lumen.native.overlay"];
-const HOME_ACTIONS: [(&str, &str); 15] = [
+const HOME_ACTIONS: [(&str, &str); 17] = [
     ("overlayGuideOn", "overlay guide on"),
     ("overlayGuideOff", "overlay guide off"),
     ("overlayQuickOn", "overlay quick on"),
@@ -40,6 +40,8 @@ const HOME_ACTIONS: [(&str, &str); 15] = [
     ("overlaySaverOff", "overlay saver off"),
     ("overlayDockOn", "overlay dock on"),
     ("overlayDockOff", "overlay dock off"),
+    ("btReconnectSuppressOn", "bt-reconnect-suppress on"),
+    ("btReconnectSuppressOff", "bt-reconnect-suppress off"),
     ("retireSide", "retire-side"),
     ("nativeOn", "native-home on com.samrenfrew.lumen.native"),
     ("nativeOff", "native-home off"),
@@ -790,6 +792,8 @@ mod tests {
         assert_eq!(home_setup_command("nativeOff").as_deref(), Some("sh /var/lib/homehook/home-setup.sh native-home off 2>&1; true"));
         assert_eq!(privacy_command("hosts on; reboot"), None);
         assert_eq!(home_setup_command("nativeOn").as_deref(), Some("sh /var/lib/homehook/home-setup.sh native-home on com.samrenfrew.lumen.native 2>&1; true"));
+        assert_eq!(home_setup_command("btReconnectSuppressOn").as_deref(), Some("sh /var/lib/homehook/home-setup.sh bt-reconnect-suppress on 2>&1; true"));
+        assert_eq!(home_setup_command("btReconnectSuppressOff").as_deref(), Some("sh /var/lib/homehook/home-setup.sh bt-reconnect-suppress off 2>&1; true"));
         assert_eq!(home_setup_command("native-home on com.samrenfrew.lumen"), None);
     }
 

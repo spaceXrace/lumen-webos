@@ -913,6 +913,8 @@ impl SettingsScreen {
             "overlay-saver" => "overlaySaverOn",
             "overlay-dock" if !s.overlay_off.iter().any(|f| f == "dock") => "overlayDockOff",
             "overlay-dock" => "overlayDockOn",
+            "bt-reconnect-suppress" if s.bt_reconnect_suppress => "btReconnectSuppressOff",
+            "bt-reconnect-suppress" => "btReconnectSuppressOn",
             "tv-home" if lumen(&s.home) => "nativeOff",
             "tv-power-on" if lumen(&s.power_on) => "powerOnOff",
             "tv-home" => "nativeOn",
@@ -933,7 +935,7 @@ impl SettingsScreen {
             "privacy-updates" => "updatesOn",
             _ => return Outcome::Stay,
         };
-        if ["tv-home", "tv-power-on", "lg-home", "retire-web"].contains(&id) || id.starts_with("overlay-") {
+        if ["tv-home", "tv-power-on", "lg-home", "retire-web", "bt-reconnect-suppress"].contains(&id) || id.starts_with("overlay-") {
             tv::run_job(live, id, dir, move |done| root::home_setup(action, done));
         } else {
             tv::run_job(live, id, dir, move |done| root::privacy(action, done));

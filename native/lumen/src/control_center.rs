@@ -170,18 +170,14 @@ const STAND_IN_ICON: &str = "hdmigeneric.png";
 static BACKLIGHT_WAITING: Mutex<Option<(u64, i32)>> = Mutex::new(None);
 static BACKLIGHT_TURN: AtomicU64 = AtomicU64::new(0);
 
+const BT_POLL_MS: &[u64] = &[1500, 1500, 1500, 1500, 1500, 1500, 1500, 1500, 1500, 1500];
+const OUTPUT_POLL_MS: &[u64] = &[1000, 2000, 2500];
+
 fn toast_later(text: impl Into<String>, error: bool) {
     let text = text.into();
     crate::post(move |app| {
         app.home.toast(&text, error, crate::ticks());
         app.redraw = true;
-    });
-}
-
-fn read_audio_after(delay_ms: u64) {
-    std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(delay_ms));
-        tvcontrols::read_audio();
     });
 }
 
@@ -550,7 +546,8 @@ impl ControlCenter {
                         .map(|d| d.name.clone())
                         .or_else(|| self.sound.bt_name(&id).map(String::from))
                         .unwrap_or_else(|| format!("Bluetooth ({addr})"));
-                    let sub = live.and_then(|d| if d.state == "connecting" { Some("Connecting…".to_string()) } else { None });
+                    let connecting = tvcontrols::is_pending_output(values, &id) || live.is_some_and(|d| d.state == "connecting");
+                    let sub = connecting.then(|| "Connecting…".to_string());
                     (name, sub)
                 } else {
                     (tvcontrols::sound_output_label(&id).to_string(), None)
@@ -836,6 +833,7 @@ impl ControlCenter {
         let value = item.value.clone();
         match cell {
             Cell::Sound if item.kind == OptionKind::Output => {
+                let gen = tvcontrols::next_audio_gen();
                 if let Some(addr) = tvcontrols::bt_address_of(&value) {
                     let addr = addr.to_string();
                     let label = item.label.clone();
@@ -843,20 +841,32 @@ impl ControlCenter {
                     let before_output = values.sound_output.clone();
                     let before_devices = values.bt_devices.clone();
                     if already_connected {
-                        tvcontrols::patch(|c| c.sound_output = "bt_soundbar".into());
+                        let id_for_patch = value.clone();
+                        let label_for_patch = label.clone();
+                        tvcontrols::patch(|c| {
+                            c.sound_output = "bt_soundbar".into();
+                            c.pending_output = Some(tvcontrols::PendingOutput { id: id_for_patch, label: label_for_patch, gen });
+                        });
                         tvcontrols::set_sound_output("bt_soundbar", move |done| match done {
-                            Ok(()) => read_audio_after(1000),
+                            Ok(()) => tvcontrols::poll_audio_until_settled(gen, OUTPUT_POLL_MS),
                             Err(_) => {
-                                tvcontrols::patch(|c| c.sound_output = before_output);
+                                tvcontrols::patch(|c| {
+                                    if c.pending_output.as_ref().is_some_and(|p| p.gen == gen) {
+                                        c.pending_output = None;
+                                        c.sound_output = before_output;
+                                    }
+                                });
                                 toast_later(format!("Couldn't switch to {label}"), true);
                             }
                         });
                         return Outcome::Stay;
                     }
+                    let id_for_patch = value.clone();
                     let label_for_patch = label.clone();
                     let addr_for_patch = addr.clone();
                     tvcontrols::patch(|c| {
                         c.sound_output = "bt_soundbar".into();
+                        c.pending_output = Some(tvcontrols::PendingOutput { id: id_for_patch, label: label_for_patch.clone(), gen });
                         if let Some(d) = c.bt_devices.iter_mut().find(|d| d.address == addr_for_patch) {
                             d.state = "connecting".into();
                         } else {
@@ -864,26 +874,37 @@ impl ControlCenter {
                         }
                     });
                     tvcontrols::connect_bt_audio(&addr, move |done| match done {
-                        Ok(()) => {
-                            read_audio_after(2500);
-                            read_audio_after(5500);
-                        }
+                        Ok(()) => tvcontrols::poll_audio_until_settled(gen, BT_POLL_MS),
                         Err(_) => {
                             tvcontrols::patch(|c| {
-                                c.sound_output = before_output;
-                                c.bt_devices = before_devices;
+                                if c.pending_output.as_ref().is_some_and(|p| p.gen == gen) {
+                                    c.pending_output = None;
+                                    c.sound_output = before_output;
+                                    c.bt_devices = before_devices;
+                                }
                             });
+                            tvcontrols::read_audio();
                             toast_later(format!("Couldn't connect to {label}"), true);
                         }
                     });
                     Outcome::Toast(format!("Connecting to {}", item.label), false)
                 } else {
                     let before = values.sound_output.clone();
-                    tvcontrols::patch(|c| c.sound_output = value.clone());
+                    let id_for_patch = value.clone();
+                    let label_for_patch = item.label.clone();
+                    tvcontrols::patch(|c| {
+                        c.sound_output = id_for_patch.clone();
+                        c.pending_output = Some(tvcontrols::PendingOutput { id: id_for_patch, label: label_for_patch, gen });
+                    });
                     tvcontrols::set_sound_output(&value, move |done| match done {
-                        Ok(()) => read_audio_after(1000),
+                        Ok(()) => tvcontrols::poll_audio_until_settled(gen, OUTPUT_POLL_MS),
                         Err(_) => {
-                            tvcontrols::patch(|c| c.sound_output = before);
+                            tvcontrols::patch(|c| {
+                                if c.pending_output.as_ref().is_some_and(|p| p.gen == gen) {
+                                    c.pending_output = None;
+                                    c.sound_output = before;
+                                }
+                            });
                             toast_later("Couldn't switch audio output", true);
                         }
                     });
@@ -1012,7 +1033,7 @@ impl ControlCenter {
         let (sub, on, glyph) = match cell {
             Cell::Sound => {
                 let active_id = tvcontrols::active_output_id(values);
-                let bt_active = tvcontrols::is_bt_sound_output(&values.sound_output);
+                let bt_active = tvcontrols::is_bt_active(values);
                 (tvcontrols::active_output_label(values), bt_active, output_glyph(&active_id))
             }
             Cell::Picture => (tvcontrols::picture_label(&values.picture).to_string(), false, list_glyph(cell)),
@@ -1364,6 +1385,7 @@ mod tests {
     fn sound_menu_prioritizes_outputs_and_only_shows_sound_modes_in_a_separate_section_when_configured() {
         let mut values = tvcontrols::values();
         values.sound_output = "external_arc".into();
+        values.pending_output = None;
         values.bt_devices = vec![BtDevice { address: "30:7a:d2:34:90:61".into(), name: "Vincent's AirPods(61)".into(), state: "disconnected".into() }];
 
         let default_panel = panel();
@@ -1395,6 +1417,7 @@ mod tests {
     fn picking_a_bluetooth_output_starts_connecting_and_wired_outputs_switch_immediately() {
         tvcontrols::patch(|c| {
             c.sound_output = "tv_speaker".into();
+            c.pending_output = None;
             c.sound = "standard".into();
             c.bt_devices = vec![BtDevice { address: "30:7a:d2:34:90:61".into(), name: "Vincent's AirPods(61)".into(), state: "disconnected".into() }];
         });

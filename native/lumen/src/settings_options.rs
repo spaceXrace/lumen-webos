@@ -8,7 +8,7 @@ pub const GUIDE: &str = "M3.5 5.5h17v13h-17zM3.5 9.5h17M9 9.5v9";
 pub const PICTURE: &str = "M3.5 5.5h17v11h-17zM8 20h8M12 16.5V20";
 pub const MOON: &str = "M20.5 14.2A8.5 8.5 0 0 1 9.8 3.5a8.5 8.5 0 1 0 10.7 10.7z";
 pub const SUN: &str = "M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4";
-pub const SPEAKER: &str = "M4 9.5h3.5L12 6v12l-4.5-3.5H4zM15.5 9a4 4 0 0 1 0 6M18 6.5a8 8 0 0 1 0 11";
+pub const CONTROLS: &str = crate::home::TOP_ITEMS[0].2;
 pub const CONTRAST: &str = "M12 3.5a8.5 8.5 0 1 0 0 17 8.5 8.5 0 0 0 0-17zM12 3.5v17M12 7.5h4.5M12 11.5h6.5M12 15.5h5";
 pub const IMAGE: &str = "M3.5 5h17v14h-17zM3.5 15.5l5-5 4 4 3-3 5 5M15.5 9.3a.8.8 0 1 0 0-.1";
 pub const GLOBE: &str = "M12 3.5a8.5 8.5 0 1 0 0 17 8.5 8.5 0 0 0 0-17zM3.5 12h17M12 3.5c-2.6 2.4-3.8 5.2-3.8 8.5s1.2 6.1 3.8 8.5c2.6-2.4 3.8-5.2 3.8-8.5S14.6 5.9 12 3.5z";
@@ -39,7 +39,7 @@ pub enum Group {
     Wallpaper,
     Screensaver,
     Brightness,
-    Sound,
+    ControlCenter,
     Appearance,
     Photos,
     Region,
@@ -55,7 +55,7 @@ pub const GROUPS: [(Group, &str, &str); 13] = [
     (Group::Wallpaper, "Wallpaper", PICTURE),
     (Group::Screensaver, "Screensaver", MOON),
     (Group::Brightness, "Brightness", SUN),
-    (Group::Sound, "Sound", SPEAKER),
+    (Group::ControlCenter, "Control Center", CONTROLS),
     (Group::Appearance, "Appearance", CONTRAST),
     (Group::Photos, "Immich", IMAGE),
     (Group::Region, "Region", GLOBE),
@@ -292,7 +292,7 @@ pub fn options(config: &Value, facts: &Facts) -> Vec<Opt> {
     let output_value = if output_picks.len() == 1 { output_choices[output_picks[0]].1.clone() } else { format!("{} selected", output_picks.len()) };
     r.out.push(Opt {
         id: "sound-outputs",
-        group: Group::Sound,
+        group: Group::ControlCenter,
         label: "Audio outputs".into(),
         description: "Which audio outputs appear in Control Center and Quick Settings. Paired Bluetooth speakers and headphones appear here automatically once paired in TV Settings.".into(),
         value: output_value,
@@ -312,7 +312,7 @@ pub fn options(config: &Value, facts: &Facts) -> Vec<Opt> {
     };
     r.out.push(Opt {
         id: "sound-modes",
-        group: Group::Sound,
+        group: Group::ControlCenter,
         label: "Sound modes".into(),
         description: "Optional TV sound modes shown in a separate section below your audio outputs. Off by default.".into(),
         value: mode_value,
@@ -381,6 +381,21 @@ pub fn options(config: &Value, facts: &Facts) -> Vec<Opt> {
         },
     };
     r.action("tv-scripts", Group::System, "TV scripts", "The scripts Lumen runs on the TV as root: the Home button watcher, Home and Power, and Privacy. They ship inside Lumen; this copies this build's into place and restarts them. Needs the Homebrew Channel with root.".into(), scripts.into());
+    let bt_prompt = match facts.tv {
+        _ if facts.busy == "bt-reconnect-suppress" => "Working".into(),
+        None if facts.tv_failed => "Not on a TV".into(),
+        None => "Checking".into(),
+        Some(tv) if !tv.scripts_ready() => "Needs TV scripts".into(),
+        Some(tv) => on_off(tv.bt_reconnect_suppress),
+    };
+    let bt_pre = if facts.tv.is_some_and(|t| !t.scripts_ready()) { NEEDS_SCRIPTS } else { "" };
+    r.action(
+        "bt-reconnect-suppress",
+        Group::System,
+        "Suppress Bluetooth reconnect banner",
+        format!("{bt_pre}Dismisses LG's \"Do you want to connect to previously connected...\" prompt for Bluetooth headphones and speakers, so they only connect when you choose them in Control Center."),
+        bt_prompt,
+    );
     r.action("lg-home", Group::System, "LG Home", "Opens LG's own home screen. The Home button opens Lumen again once you leave it.".into(), "Open".into());
     r.switch("show-all-apps", Group::System, "Show system apps", "Offer the TV's own apps (Live TV, LG Channels, AirPlay, Screen Share, Game Optimizer, TV Settings) in Settings > Apps, so you can add them to the home screen.", "showAllApps", false);
     r.action("restore-backup", Group::System, "Restore settings from the TV", "Lumen keeps its settings on the TV (/var/lib/homehook/lumen-config.json), shared with the web Lumen. This reads that copy again, replacing the settings here.".into(), "Restore".into());
