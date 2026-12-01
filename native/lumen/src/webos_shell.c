@@ -1,6 +1,10 @@
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #define SDL_VIDEO_DRIVER_WAYLAND 1
 #include <SDL.h>
 #include <SDL_syswm.h>
+#include <dlfcn.h>
 #include <string.h>
 #include <wayland-client-core.h>
 #include <wayland-client-protocol.h>
@@ -97,4 +101,20 @@ int lumen_place_video(int source_w, int source_h, int x, int y, int w, int h) {
     wl_region_destroy(destination);
     wl_display_flush(video_display);
     return 1;
+}
+
+typedef SDL_bool (*webos_cursor_fn)(SDL_bool);
+
+void lumen_set_cursor_visible(int visible) {
+    static int looked_up = 0;
+    static webos_cursor_fn webos_cursor = NULL;
+    if (!looked_up) {
+        looked_up = 1;
+        webos_cursor = (webos_cursor_fn)dlsym(RTLD_DEFAULT, "SDL_webOSCursorVisibility");
+    }
+    if (webos_cursor) {
+        webos_cursor(visible ? SDL_TRUE : SDL_FALSE);
+    } else {
+        SDL_ShowCursor(visible ? SDL_ENABLE : SDL_DISABLE);
+    }
 }

@@ -1039,6 +1039,255 @@ impl SettingsScreen {
         out
     }
 
+    fn button_width(&mut self, d: Option<&Draw>, tab: Tab) -> f32 {
+        let noun = match tab {
+            Tab::Apps => "apps",
+            Tab::Sources => "sources",
+            Tab::Channels => "channels",
+        };
+        let label = if self.reordering { "Done".to_string() } else { format!("Re-order {noun}") };
+        let style = if self.zone == Zone::Button { &BUTTON_FOCUS } else if self.reordering { &BUTTON_ON } else { &BUTTON };
+        match d {
+            Some(d) => self.measure(d, &label, style) + 60.0,
+            None => (label.len() as f32 * 14.0 + 60.0).max(120.0),
+        }
+    }
+
+    fn chip_boxes(&mut self, d: Option<&Draw>, categories: &[String]) -> Vec<(f32, f32)> {
+        match d {
+            Some(d) => self.chips(d, categories),
+            None => {
+                let inner = CHIPS_W - 12.0;
+                let w = inner / categories.len().max(1) as f32;
+                (0..categories.len()).map(|i| (ROWS_EDGE + 6.0 + i as f32 * w, w)).collect()
+            }
+        }
+    }
+
+    pub fn hit(&mut self, d: &Draw, x: f32, y: f32, now: u32) -> bool {
+        self.start(d);
+        self.hit_with(Some(d), x, y, now)
+    }
+
+    fn hit_with(&mut self, d: Option<&Draw>, x: f32, y: f32, now: u32) -> bool {
+        match self.page() {
+            Page::Root | Page::Group(_) | Page::Choice(_) => {
+                if x < ROW_X || x > ROW_X + ROW_W || y < VIEW_TOP || y > VIEW_TOP + VIEW_H {
+                    return false;
+                }
+                let Some(count) = self.list_page().map(|l| l.rows.len()) else { return false };
+                let offset = self.scroll.at(now);
+                let pad = (ROW_STEP - ROW_H) / 2.0;
+                (0..count).any(|i| {
+                    let row_y = VIEW_TOP + TRACK_TOP + i as f32 * ROW_STEP - offset;
+                    y >= row_y - pad && y <= row_y + ROW_H + pad
+                })
+            }
+            Page::Grid(tab) => {
+                if self.held.is_some() {
+                    return true;
+                }
+                let bw = self.button_width(d, tab);
+                let bh = 26.0 * 1.2 + 28.0;
+                let cy = HEADER_TOP + 36.0;
+                if x >= GRID_RIGHT - bw && x <= GRID_RIGHT && y >= cy - bh / 2.0 && y <= cy + bh / 2.0 {
+                    return true;
+                }
+                if y < CONTENT_TOP - LIFT_ROOM || y > CONTENT_TOP + GRID_VIEW_H + 2.0 * GRID_PAD {
+                    return false;
+                }
+                let count = self.grid_list(tab).0.len();
+                let offset = self.grid_scroll.at(now);
+                (0..count).any(|i| {
+                    let tx = GRID_LEFT + (i % GRID_COLUMNS) as f32 * (TILE_W + TILE_GAP);
+                    let ty = CONTENT_TOP + GRID_PAD + (i / GRID_COLUMNS) as f32 * GRID_STEP - offset;
+                    x >= tx - TILE_GAP / 2.0 && x <= tx + TILE_W + TILE_GAP / 2.0 && y >= ty - 14.0 && y <= ty + TILE_H + 40.0
+                })
+            }
+            Page::Wallpaper => {
+                let (categories, _, _) = self.wallpaper_tab();
+                if y >= CONTENT_TOP && y <= CONTENT_TOP + CHIPS_H {
+                    let chips = self.chip_boxes(d, &categories);
+                    if chips.iter().any(|&(cx, cw)| x >= cx && x <= cx + cw) {
+                        return true;
+                    }
+                }
+                let top = CONTENT_TOP + CHIPS_H + 26.0;
+                if y < top - 20.0 || y > top + WP_VIEW_H {
+                    return false;
+                }
+                let count = self.wp_list(self.wp_shown).len();
+                let offset = self.grid_scroll.at(now);
+                (0..count).any(|i| {
+                    let tx = ROWS_EDGE + (i % WP_COLUMNS) as f32 * WP_COL_STEP;
+                    let ty = top + (i / WP_COLUMNS) as f32 * WP_ROW_STEP - offset;
+                    x >= tx - 20.0 && x <= tx + WP_THUMB_W + 20.0 && y >= ty - 14.0 && y <= ty + WP_THUMB_H + 50.0
+                })
+            }
+            Page::Text(_) => self.text_key_at(x, y).is_some(),
+        }
+    }
+
+    fn text_key_at(&self, x: f32, y: f32) -> Option<(usize, usize)> {
+        let top = VIEW_TOP + 170.0;
+        let width = KEY_ROWS[0].len() as f32 * (KEY_W + KEY_GAP) - KEY_GAP;
+        let left = ROW_X + (ROW_W - width) / 2.0;
+        let wide = (width - 3.0 * KEY_GAP) / 4.0;
+        if x < left - KEY_GAP / 2.0 || x > left + width + KEY_GAP / 2.0 {
+            return None;
+        }
+        for (r, row) in KEY_ROWS.iter().enumerate() {
+            let ky = top + r as f32 * (KEY_H + KEY_GAP);
+            if y >= ky - KEY_GAP / 2.0 && y <= ky + KEY_H + KEY_GAP / 2.0 {
+                for c in 0..row.len() {
+                    let kx = left + c as f32 * (KEY_W + KEY_GAP);
+                    if x >= kx - KEY_GAP / 2.0 && x <= kx + KEY_W + KEY_GAP / 2.0 {
+                        return Some((r, c));
+                    }
+                }
+            }
+        }
+        let ky = top + KEY_ROWS.len() as f32 * (KEY_H + KEY_GAP);
+        if y >= ky - KEY_GAP / 2.0 && y <= ky + KEY_H + KEY_GAP / 2.0 {
+            for c in 0..KEY_ACTIONS.len() {
+                let kx = left + c as f32 * (wide + KEY_GAP);
+                if x >= kx - KEY_GAP / 2.0 && x <= kx + wide + KEY_GAP / 2.0 {
+                    return Some((KEY_ROWS.len(), c));
+                }
+            }
+        }
+        None
+    }
+
+    pub fn point(&mut self, d: &Draw, x: f32, y: f32, now: u32) -> bool {
+        self.start(d);
+        self.point_with(Some(d), x, y, now)
+    }
+
+    fn point_with(&mut self, d: Option<&Draw>, x: f32, y: f32, now: u32) -> bool {
+        let changed = match self.page() {
+            Page::Root | Page::Group(_) | Page::Choice(_) => {
+                if x < ROW_X || x > ROW_X + ROW_W || y < VIEW_TOP || y > VIEW_TOP + VIEW_H {
+                    false
+                } else if let Some(count) = self.list_page().map(|l| l.rows.len()) {
+                    let offset = self.scroll.at(now);
+                    let pad = (ROW_STEP - ROW_H) / 2.0;
+                    if let Some(i) = (0..count).find(|&i| {
+                        let row_y = VIEW_TOP + TRACK_TOP + i as f32 * ROW_STEP - offset;
+                        y >= row_y - pad && y <= row_y + ROW_H + pad
+                    }) {
+                        if self.focus() != i {
+                            if let Some(top) = self.stack.last_mut() {
+                                top.focus = i;
+                            }
+                            true
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+            }
+            Page::Grid(tab) => {
+                if self.held.is_some() {
+                    false
+                } else {
+                    let bw = self.button_width(d, tab);
+                    let bh = 26.0 * 1.2 + 28.0;
+                    let cy = HEADER_TOP + 36.0;
+                    if x >= GRID_RIGHT - bw && x <= GRID_RIGHT && y >= cy - bh / 2.0 && y <= cy + bh / 2.0 {
+                        if self.zone != Zone::Button {
+                            self.zone = Zone::Button;
+                            self.button_lift.go(1.0, self.ms(160.0), &EASE_OUT, now);
+                            true
+                        } else {
+                            false
+                        }
+                    } else if y >= CONTENT_TOP - LIFT_ROOM && y <= CONTENT_TOP + GRID_VIEW_H + 2.0 * GRID_PAD {
+                        let count = self.grid_list(tab).0.len();
+                        let offset = self.grid_scroll.at(now);
+                        if let Some(i) = (0..count).find(|&i| {
+                            let tx = GRID_LEFT + (i % GRID_COLUMNS) as f32 * (TILE_W + TILE_GAP);
+                            let ty = CONTENT_TOP + GRID_PAD + (i / GRID_COLUMNS) as f32 * GRID_STEP - offset;
+                            x >= tx - TILE_GAP / 2.0 && x <= tx + TILE_W + TILE_GAP / 2.0 && y >= ty - 14.0 && y <= ty + TILE_H + 40.0
+                        }) {
+                            let was = (self.zone, self.grid_index);
+                            self.zone = Zone::Content;
+                            self.grid_index = i;
+                            if was.0 == Zone::Button {
+                                self.button_lift.go(0.0, self.ms(160.0), &EASE_OUT, now);
+                            }
+                            was != (self.zone, self.grid_index)
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    }
+                }
+            }
+            Page::Wallpaper => {
+                let (categories, _, _) = self.wallpaper_tab();
+                if y >= CONTENT_TOP && y <= CONTENT_TOP + CHIPS_H {
+                    let chips = self.chip_boxes(d, &categories);
+                    if let Some(k) = chips.iter().position(|&(cx, cw)| x >= cx && x <= cx + cw) {
+                        let was = (self.zone, self.wp_cat);
+                        self.zone = Zone::Chips;
+                        self.pill_alpha.go(1.0, self.ms(160.0), &EASE_OUT, now);
+                        if k != self.wp_cat {
+                            self.wp_cat = k;
+                            self.wp_index = 0;
+                            self.wp_changed_at = now;
+                        }
+                        was != (self.zone, self.wp_cat)
+                    } else {
+                        false
+                    }
+                } else {
+                    let top = CONTENT_TOP + CHIPS_H + 26.0;
+                    if y >= top - 20.0 && y <= top + WP_VIEW_H {
+                        let count = self.wp_list(self.wp_shown).len();
+                        let offset = self.grid_scroll.at(now);
+                        if let Some(i) = (0..count).find(|&i| {
+                            let tx = ROWS_EDGE + (i % WP_COLUMNS) as f32 * WP_COL_STEP;
+                            let ty = top + (i / WP_COLUMNS) as f32 * WP_ROW_STEP - offset;
+                            x >= tx - 20.0 && x <= tx + WP_THUMB_W + 20.0 && y >= ty - 14.0 && y <= ty + WP_THUMB_H + 50.0
+                        }) {
+                            let was = (self.zone, self.wp_index);
+                            self.zone = Zone::Content;
+                            self.wp_index = i;
+                            self.pill_alpha.go(0.22, self.ms(160.0), &EASE_OUT, now);
+                            was != (self.zone, self.wp_index)
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    }
+                }
+            }
+            Page::Text(_) => {
+                if let Some(at) = self.text_key_at(x, y) {
+                    if self.key_at != at {
+                        self.key_at = at;
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+            }
+        };
+        if changed {
+            self.lift_to(self.focus_code(), now);
+        }
+        changed
+    }
+
     fn react(&mut self, key: Key, now: u32) -> Outcome {
         let page = self.page();
         if key == Key::Back {
@@ -1918,4 +2167,35 @@ mod tests {
         assert_eq!(at(&mut screen).1, "tile--focused");
     }
 
+    #[test]
+    fn pointer_hover_and_hit_work_across_settings_pages() {
+        let mut screen = SettingsScreen::new(json!({}), Vec::new(), 0);
+        // Root list page: row 2
+        let row2_y = VIEW_TOP + TRACK_TOP + 2.0 * ROW_STEP + ROW_H / 2.0;
+        assert!(screen.hit_with(None, ROW_X + 100.0, row2_y, 0));
+        assert!(!screen.hit_with(None, 200.0, row2_y, 0));
+        assert!(screen.point_with(None, ROW_X + 100.0, row2_y, 0));
+        assert_eq!(screen.focus(), 2);
+
+        // Open Apps grid page (row 0) and point at Re-order button
+        screen.point_with(None, ROW_X + 100.0, VIEW_TOP + TRACK_TOP + ROW_H / 2.0, 0);
+        assert_eq!(screen.focus(), 0);
+        screen.react(Key::Ok, 0);
+        assert_eq!(screen.page(), Page::Grid(Tab::Apps));
+        assert!(screen.point_with(None, GRID_RIGHT - 40.0, HEADER_TOP + 36.0, 0));
+        assert_eq!(screen.zone, Zone::Button);
+
+        // Open Immich URL text keyboard and point at a character key and Save button
+        screen.push(Page::Text("immich-url"), 0, 0);
+        let top = VIEW_TOP + 170.0;
+        let width = KEY_ROWS[0].len() as f32 * (KEY_W + KEY_GAP) - KEY_GAP;
+        let left = ROW_X + (ROW_W - width) / 2.0;
+        assert!(screen.point_with(None, left + 4.0 * (KEY_W + KEY_GAP) + KEY_W / 2.0, top + (KEY_H + KEY_GAP) + KEY_H / 2.0, 0));
+        assert_eq!(screen.key_at, (1, 4));
+        screen.react(Key::Ok, 0);
+        assert_eq!(screen.typed, "t");
+        let wide = (width - 3.0 * KEY_GAP) / 4.0;
+        assert!(screen.point_with(None, left + 3.0 * (wide + KEY_GAP) + wide / 2.0, top + 4.0 * (KEY_H + KEY_GAP) + KEY_H / 2.0, 0));
+        assert_eq!(screen.key_at, (4, 3));
+    }
 }

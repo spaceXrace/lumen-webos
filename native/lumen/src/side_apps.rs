@@ -192,6 +192,7 @@ impl App {
     }
 
     pub(crate) fn close_side(&mut self) {
+        self.restore_cursor();
         if self.quit_at.is_some() {
             return;
         }

@@ -212,16 +212,45 @@ fn send_waiting_backlight(only: Option<u64>) {
     }
 }
 
-fn cell_at(grid: Grid, row: usize, x: usize) -> (Cell, usize) {
+fn cell_span_at(grid: Grid, row: usize, x: usize) -> (Cell, usize, usize) {
     let mut start = 0;
     for &(cell, span) in grid[row] {
         if x < start + span {
-            return (cell, start);
+            return (cell, start, span);
         }
         start += span;
     }
     let (last, span) = grid[row][grid[row].len() - 1];
-    (last, COLUMNS - span)
+    (last, COLUMNS - span, span)
+}
+
+fn cell_at(grid: Grid, row: usize, x: usize) -> (Cell, usize) {
+    let (cell, start, _) = cell_span_at(grid, row, x);
+    (cell, start)
+}
+
+fn vertical_x(grid: Grid, row: usize, x: usize, next_row: usize) -> usize {
+    let (_, start, span) = cell_span_at(grid, row, x);
+    if span == 1 {
+        return start;
+    }
+    let (_, cand_start, cand_span) = cell_span_at(grid, next_row, x);
+    if cand_start >= start && cand_start + cand_span <= start + span {
+        return x;
+    }
+    let cur_center = 2 * start + span;
+    let mut best_start = 0;
+    let mut best_dist = usize::MAX;
+    let mut col = 0;
+    for &(_, s) in grid[next_row] {
+        let dist = (2 * col + s).abs_diff(cur_center);
+        if dist < best_dist {
+            best_dist = dist;
+            best_start = col;
+        }
+        col += s;
+    }
+    best_start
 }
 
 fn start_of(grid: Grid, row: usize, i: usize) -> usize {
@@ -426,11 +455,21 @@ struct Morph {
     ms: f32,
 }
 
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Hit {
+    Cell(usize, usize, Cell),
+    MenuItem(usize),
+    Input(usize),
+}
+
 pub struct ControlCenter {
     kind: Kind,
     grid: Grid,
     corner: (f32, f32),
     restart_asked: bool,
+    backlight_editing: bool,
+    scroll_selecting: bool,
+    pointer: Option<(f32, f32)>,
     clock_format: String,
     sound: SoundConfig,
     row: usize,
@@ -490,6 +529,9 @@ impl ControlCenter {
             grid: GRID,
             corner: (RIGHT_EDGE, PANEL_TOP),
             restart_asked: false,
+            backlight_editing: false,
+            scroll_selecting: false,
+            pointer: None,
             clock_format: clock_format.to_string(),
             sound,
             row: 0,
@@ -624,6 +666,7 @@ impl ControlCenter {
     }
 
     fn react(&mut self, key: Key, now: u32, focus_ms: f32) -> Outcome {
+        self.pointer = None;
         self.settle(now);
         let outcome = match self.kind {
             Kind::Controls => self.controls_key(key, now),
@@ -689,17 +732,324 @@ impl ControlCenter {
         self.x = x;
         self.bottom_down = None;
         self.restart_asked = false;
+        self.backlight_editing = false;
+    }
+
+    fn adjust_backlight(&mut self, by: i32) {
+        let level = (tvcontrols::values().backlight + by).clamp(0, 100);
+        tvcontrols::patch(|c| c.backlight = level);
+        backlight_soon(level);
+    }
+
+    fn set_backlight_at(&mut self, x: f32) {
+        let left = DESIGN_W - self.corner.0 - CONTROLS_W;
+        let (cx, _, cw, _) = cell_box(self.grid, Cell::Backlight);
+        let inset = 22.0;
+        let t = ((x - (left + cx + inset)) / (cw - 2.0 * inset)).clamp(0.0, 1.0);
+        let level = ((t * 100.0 / BACKLIGHT_STEP as f32).round() as i32 * BACKLIGHT_STEP).clamp(0, 100);
+        tvcontrols::patch(|c| c.backlight = level);
+        backlight_soon(level);
+    }
+
+    pub fn scroll_selecting(&self) -> bool {
+        self.scroll_selecting && self.menu.is_some()
+    }
+
+    fn hit_at(&self, x: f32, y: f32) -> Option<Hit> {
+        if self.closing || self.morph.is_some() {
+            return None;
+        }
+        match self.kind {
+            Kind::Inputs(_) => {
+                let shown = self.inputs.lock().ok().and_then(|l| l.clone()).unwrap_or_default();
+                let (left, top) = (DESIGN_W - self.corner.0 - INPUTS_W, self.corner.1);
+                if x < left || x > left + INPUTS_W {
+                    return None;
+                }
+                (0..shown.len()).find_map(|i| {
+                    let cy = top + i as f32 * (OPT_H + OPT_GAP) + OPT_H / 2.0;
+                    ((y - cy).abs() <= (OPT_H + OPT_GAP) / 2.0).then_some(Hit::Input(i))
+                })
+            }
+            Kind::Controls => {
+                let (left, top) = (DESIGN_W - self.corner.0 - CONTROLS_W, self.corner.1);
+                if let Some(menu) = &self.menu {
+                    if x < left || x > left + CONTROLS_W {
+                        return None;
+                    }
+                    let max_list_h = (DESIGN_H - top - 44.0).max(OPT_H);
+                    let values = tvcontrols::values();
+                    let items = self.menu_items(menu.cell, &values);
+                    let (placements, total_h) = layout_items(&items);
+                    let scrolling = total_h > max_list_h;
+                    if scrolling && (y < top || y > top + max_list_h) {
+                        return None;
+                    }
+                    let scroll_y = if scrolling {
+                        let focus_cy = placements.get(menu.index).map_or(0.0, |p| p.cy);
+                        (focus_cy - max_list_h / 2.0).clamp(0.0, total_h - max_list_h)
+                    } else {
+                        0.0
+                    };
+                    return placements.iter().enumerate().find_map(|(i, p)| {
+                        let cy = top + p.cy - scroll_y;
+                        ((y - cy).abs() <= (OPT_H + OPT_GAP) / 2.0).then_some(Hit::MenuItem(i))
+                    });
+                }
+                let grid_h = self.grid.len() as f32 * UNIT + self.grid.len().saturating_sub(1) as f32 * GAP;
+                if x < left || x > left + CONTROLS_W || y < top || y > top + grid_h {
+                    return None;
+                }
+                for (row, cells) in self.grid.iter().enumerate() {
+                    for (i, &(cell, _)) in cells.iter().enumerate() {
+                        let (cx, cy, cw, ch) = cell_box(self.grid, cell);
+                        if x >= left + cx - GAP / 2.0
+                            && x <= left + cx + cw + GAP / 2.0
+                            && y >= top + cy - GAP / 2.0
+                            && y <= top + cy + ch + GAP / 2.0
+                        {
+                            return Some(Hit::Cell(row, start_of(self.grid, row, i), cell));
+                        }
+                    }
+                }
+                None
+            }
+        }
+    }
+
+    pub fn point(&mut self, d: &Draw, x: f32, y: f32, now: u32) -> bool {
+        self.point_at(x, y, now, d.look.focus_ms)
+    }
+
+    fn point_at(&mut self, x: f32, y: f32, now: u32, focus_ms: f32) -> bool {
+        self.pointer = Some((x, y));
+        self.settle(now);
+        let changed = match self.hit_at(x, y) {
+            Some(Hit::Cell(row, col, cell)) => {
+                if cell_at(self.grid, self.row, self.x).0 != cell {
+                    self.go_to(row, col);
+                    true
+                } else {
+                    false
+                }
+            }
+            Some(Hit::MenuItem(idx)) => {
+                self.scroll_selecting = false;
+                if let Some(menu) = self.menu.as_mut() {
+                    if menu.index != idx {
+                        menu.index = idx;
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+            }
+            Some(Hit::Input(idx)) => {
+                if self.input_index != idx {
+                    self.input_index = idx;
+                    self.bottom_down = None;
+                    true
+                } else {
+                    false
+                }
+            }
+            None => false,
+        };
+        if changed {
+            self.lift_focused(now, focus_ms);
+        }
+        changed
+    }
+
+    pub fn click(&mut self, d: &Draw, x: f32, y: f32, now: u32) -> Outcome {
+        self.click_at(x, y, now, d.look.focus_ms)
+    }
+
+    fn click_at(&mut self, x: f32, y: f32, now: u32, focus_ms: f32) -> Outcome {
+        self.settle(now);
+        if self.scroll_selecting && self.menu.is_some() {
+            self.morph = None;
+            self.scroll_selecting = false;
+            let out = self.close_menu(true, now);
+            self.lift_focused(now, focus_ms);
+            return out;
+        }
+        self.pointer = Some((x, y));
+        let outcome = match self.hit_at(x, y) {
+            Some(Hit::Cell(row, col, Cell::Backlight)) => {
+                if cell_at(self.grid, self.row, self.x).0 != Cell::Backlight {
+                    self.go_to(row, col);
+                }
+                self.backlight_editing = false;
+                self.set_backlight_at(x);
+                Outcome::Stay
+            }
+            Some(Hit::Cell(row, col, cell)) => {
+                if cell_at(self.grid, self.row, self.x).0 != cell {
+                    self.go_to(row, col);
+                }
+                self.press(cell, now)
+            }
+            Some(Hit::MenuItem(idx)) => {
+                if let Some(menu) = self.menu.as_mut() {
+                    menu.index = idx;
+                }
+                self.scroll_selecting = false;
+                self.close_menu(true, now)
+            }
+            Some(Hit::Input(idx)) => {
+                self.input_index = idx;
+                self.inputs_key(Key::Ok, now)
+            }
+            None if self.morph.is_some() => Outcome::Stay,
+            None if self.menu.is_some() => {
+                self.scroll_selecting = false;
+                self.close_menu(false, now)
+            }
+            None if self.backlight_editing => {
+                self.backlight_editing = false;
+                send_waiting_backlight(None);
+                Outcome::Stay
+            }
+            None => Outcome::Close,
+        };
+        self.lift_focused(now, focus_ms);
+        outcome
+    }
+
+    /// Handles a scroll wheel tick (`delta_y > 0` up, `< 0` down).
+    /// Returns `(outcome, hide_pointer)` where `hide_pointer` asks the host to hide the Magic Remote cursor.
+    pub fn wheel(&mut self, d: &Draw, delta_y: i32, now: u32) -> (Outcome, bool) {
+        self.wheel_at(delta_y, now, d.look.focus_ms)
+    }
+
+    fn wheel_at(&mut self, delta_y: i32, now: u32, focus_ms: f32) -> (Outcome, bool) {
+        if delta_y == 0 || self.closing {
+            return (Outcome::Stay, false);
+        }
+        self.settle(now);
+        match self.kind {
+            Kind::Inputs(_) => {
+                let shown = self.inputs.lock().ok().and_then(|l| l.clone()).unwrap_or_default();
+                if delta_y > 0 {
+                    self.input_index = self.input_index.saturating_sub(1);
+                } else if self.input_index + 1 < shown.len() {
+                    self.input_index += 1;
+                }
+                self.bottom_down = None;
+                self.lift_focused(now, focus_ms);
+                (Outcome::Stay, false)
+            }
+            Kind::Controls => {
+                if let Some(cell) = self.menu.as_ref().map(|m| m.cell) {
+                    if self.morph.is_some_and(|m| !m.open) {
+                        return (Outcome::Stay, false);
+                    }
+                    let count = self.menu_items(cell, &tvcontrols::values()).len();
+                    if let Some(menu) = self.menu.as_mut() {
+                        if delta_y > 0 {
+                            menu.index = menu.index.saturating_sub(1);
+                        } else if count > 0 {
+                            menu.index = (menu.index + 1).min(count - 1);
+                        }
+                    }
+                    self.scroll_selecting = true;
+                    self.lift_focused(now, focus_ms);
+                    return (Outcome::Stay, true);
+                }
+                if self.morph.is_some() {
+                    return (Outcome::Stay, false);
+                }
+                let hovered = self.pointer.and_then(|(px, py)| self.hit_at(px, py));
+                match hovered {
+                    Some(Hit::Cell(row, col, Cell::Backlight)) => {
+                        if cell_at(self.grid, self.row, self.x).0 != Cell::Backlight {
+                            self.go_to(row, col);
+                        }
+                        self.adjust_backlight(if delta_y > 0 { BACKLIGHT_STEP } else { -BACKLIGHT_STEP });
+                        self.lift_focused(now, focus_ms);
+                        (Outcome::Stay, false)
+                    }
+                    Some(Hit::Cell(row, col, cell @ (Cell::Sound | Cell::Picture | Cell::Clock | Cell::Sleep))) => {
+                        if cell_at(self.grid, self.row, self.x).0 != cell {
+                            self.go_to(row, col);
+                        }
+                        if cell == Cell::Sound {
+                            tvcontrols::read_audio();
+                        }
+                        self.open_menu(cell, now);
+                        let count = self.menu_items(cell, &tvcontrols::values()).len();
+                        if let Some(menu) = self.menu.as_mut() {
+                            if delta_y > 0 {
+                                menu.index = menu.index.saturating_sub(1);
+                            } else if count > 0 {
+                                menu.index = (menu.index + 1).min(count - 1);
+                            }
+                        }
+                        self.scroll_selecting = true;
+                        self.lift_focused(now, focus_ms);
+                        (Outcome::Stay, true)
+                    }
+                    _ if self.backlight_editing => {
+                        self.adjust_backlight(if delta_y > 0 { BACKLIGHT_STEP } else { -BACKLIGHT_STEP });
+                        self.lift_focused(now, focus_ms);
+                        (Outcome::Stay, false)
+                    }
+                    _ => (Outcome::Stay, false),
+                }
+            }
+        }
     }
 
     fn controls_key(&mut self, key: Key, now: u32) -> Outcome {
         if self.morph.is_some() {
+            if self.scroll_selecting && self.morph.is_some_and(|m| m.open) {
+                if let Some(cell) = self.menu.as_ref().map(|m| m.cell) {
+                    let count = self.menu_items(cell, &tvcontrols::values()).len();
+                    return match key {
+                        Key::Back => {
+                            self.morph = None;
+                            self.scroll_selecting = false;
+                            self.close_menu(false, now)
+                        }
+                        Key::Ok => {
+                            self.morph = None;
+                            self.scroll_selecting = false;
+                            self.close_menu(true, now)
+                        }
+                        Key::Up => {
+                            if let Some(menu) = self.menu.as_mut() {
+                                menu.index = menu.index.saturating_sub(1);
+                            }
+                            Outcome::Stay
+                        }
+                        Key::Down => {
+                            if let Some(menu) = self.menu.as_mut() {
+                                if count > 0 {
+                                    menu.index = (menu.index + 1).min(count - 1);
+                                }
+                            }
+                            Outcome::Stay
+                        }
+                        _ => Outcome::Stay,
+                    };
+                }
+            }
             return Outcome::Stay;
         }
         if let Some(cell) = self.menu.as_ref().map(|m| m.cell) {
             let count = self.menu_items(cell, &tvcontrols::values()).len();
             return match key {
-                Key::Back => self.close_menu(false, now),
-                Key::Ok => self.close_menu(true, now),
+                Key::Back => {
+                    self.scroll_selecting = false;
+                    self.close_menu(false, now)
+                }
+                Key::Ok => {
+                    self.scroll_selecting = false;
+                    self.close_menu(true, now)
+                }
                 Key::Up => {
                     if let Some(menu) = self.menu.as_mut() {
                         menu.index = menu.index.saturating_sub(1);
@@ -717,17 +1067,28 @@ impl ControlCenter {
                 _ => Outcome::Stay,
             };
         }
-        let (cell, start) = cell_at(self.grid, self.row, self.x);
+        let (cell, _) = cell_at(self.grid, self.row, self.x);
+        if self.backlight_editing && cell == Cell::Backlight {
+            return match key {
+                Key::Left => {
+                    self.adjust_backlight(-BACKLIGHT_STEP);
+                    Outcome::Stay
+                }
+                Key::Right => {
+                    self.adjust_backlight(BACKLIGHT_STEP);
+                    Outcome::Stay
+                }
+                Key::Ok | Key::Back => {
+                    self.backlight_editing = false;
+                    send_waiting_backlight(None);
+                    Outcome::Stay
+                }
+                _ => Outcome::Stay,
+            };
+        }
         match key {
             Key::Back => Outcome::Close,
             Key::Ok => self.press(cell, now),
-            Key::Left | Key::Right if cell == Cell::Backlight => {
-                let by = if key == Key::Left { -BACKLIGHT_STEP } else { BACKLIGHT_STEP };
-                let level = (tvcontrols::values().backlight + by).clamp(0, 100);
-                tvcontrols::patch(|c| c.backlight = level);
-                backlight_soon(level);
-                Outcome::Stay
-            }
             Key::Left | Key::Right => {
                 let cells = self.grid[self.row];
                 let i = cells.iter().position(|c| c.0 == cell).unwrap_or(0);
@@ -741,11 +1102,13 @@ impl ControlCenter {
             Key::Down if self.row == self.grid.len() - 1 && self.grid == GRID => self.double_down(now),
             Key::Down if self.row == self.grid.len() - 1 => Outcome::Stay,
             Key::Up => {
-                self.go_to(self.row - 1, start);
+                let next_x = vertical_x(self.grid, self.row, self.x, self.row - 1);
+                self.go_to(self.row - 1, next_x);
                 Outcome::Stay
             }
             Key::Down => {
-                self.go_to(self.row + 1, start);
+                let next_x = vertical_x(self.grid, self.row, self.x, self.row + 1);
+                self.go_to(self.row + 1, next_x);
                 Outcome::Stay
             }
             Key::Digit(_) => Outcome::Stay,
@@ -782,7 +1145,13 @@ impl ControlCenter {
                 });
                 Outcome::Close
             }
-            Cell::Backlight => Outcome::Stay,
+            Cell::Backlight => {
+                self.backlight_editing = !self.backlight_editing;
+                if !self.backlight_editing {
+                    send_waiting_backlight(None);
+                }
+                Outcome::Stay
+            }
             Cell::Restart if !self.restart_asked => {
                 self.restart_asked = true;
                 Outcome::Stay
@@ -1057,14 +1426,19 @@ impl ControlCenter {
         match cell {
             Cell::Sound | Cell::Picture | Cell::Clock | Cell::Sleep => Self::row_inside(d, &self.tile_row(cell, values), cx, cy, k, alpha),
             Cell::Backlight => {
+                let editing = self.backlight_editing;
                 let fill = backlight_fill(d, w, h, values.backlight);
-                d.picture(fill, cx - w * k / 2.0, cy - h * k / 2.0, w * k, h * k, (FILL_UNFOCUSED + (1.0 - FILL_UNFOCUSED) * f) * alpha);
+                let fill_alpha = if editing { alpha } else { (FILL_UNFOCUSED + (1.0 - FILL_UNFOCUSED) * f) * alpha };
+                d.picture(fill, cx - w * k / 2.0, cy - h * k / 2.0, w * k, h * k, fill_alpha);
                 let left = -w / 2.0 + 22.0;
-                Self::mark(d, SUN, 34, cx + (left + 17.0) * k, cy, k, GLYPH_INK, GLYPH_ALPHA * alpha);
+                let ink = if editing { ACCENT_ON } else { GLYPH_INK };
+                let glyph_alpha = if editing { alpha } else { GLYPH_ALPHA * alpha };
+                Self::mark(d, SUN, 34, cx + (left + 17.0) * k, cy, k, ink, glyph_alpha);
                 if let Some(text) = d.text(cell_label(cell), &NAME) {
                     text.draw_scaled(d, cx + (left + 34.0 + 12.0) * k, cy + 8.0 * k, k, alpha);
                 }
-                if let Some(text) = d.text(&values.backlight.to_string(), &NUMBER) {
+                let num_style = if editing { Style { ink: ACCENT_ON, ..NUMBER } } else { NUMBER };
+                if let Some(text) = d.text(&values.backlight.to_string(), &num_style) {
                     text.draw_scaled(d, cx + (w / 2.0 - 26.0) * k - text.advance * k, cy + 8.0 * k, k, alpha);
                 }
             }
@@ -1081,6 +1455,8 @@ impl ControlCenter {
         }
         match cell_at(self.grid, self.row, self.x).0 {
             Cell::Restart if self.restart_asked => Some("Press OK again".to_string()),
+            Cell::Backlight if self.backlight_editing => Some("Left / Right to adjust · OK to confirm".to_string()),
+            Cell::Backlight => Some("OK to adjust".to_string()),
             Cell::Eye => Some(format!("Eye Comfort: {}", if values.eye_comfort { "On" } else { "Off" })),
             cell @ (Cell::Settings | Cell::Art | Cell::ScreenOff | Cell::Restart) => Some(cell_label(cell).to_string()),
             _ => None,
@@ -1269,7 +1645,14 @@ impl ControlCenter {
                         let label = self.menu_items(menu.cell, &tvcontrols::values()).get(menu.index).map(|o| o.label.clone()).unwrap_or_default();
                         json!({"part": "option", "label": label, "index": menu.index, "in": cell_label(menu.cell)})
                     }
-                    None => json!({"part": "control", "label": cell_label(cell_at(self.grid, self.row, self.x).0), "row": self.row}),
+                    None => {
+                        let cell = cell_at(self.grid, self.row, self.x).0;
+                        if cell == Cell::Backlight {
+                            json!({"part": "control", "label": cell_label(cell), "row": self.row, "editing": self.backlight_editing})
+                        } else {
+                            json!({"part": "control", "label": cell_label(cell), "row": self.row})
+                        }
+                    }
                 };
                 json!({"panel": "controls", "focused": [focused]})
             }
@@ -1338,6 +1721,8 @@ fn backlight_fill_pixels(pw: usize, ph: usize, part: f32, px: f32) -> Vec<u8> {
 mod tests {
     use super::*;
     use crate::tvcontrols::BtDevice;
+
+    static TV_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
     fn closing_shrinks_toward_its_button_and_fades_before_it_goes() {
@@ -1415,6 +1800,7 @@ mod tests {
 
     #[test]
     fn picking_a_bluetooth_output_starts_connecting_and_wired_outputs_switch_immediately() {
+        let _guard = TV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         tvcontrols::patch(|c| {
             c.sound_output = "tv_speaker".into();
             c.pending_output = None;
@@ -1521,5 +1907,134 @@ mod tests {
         assert_eq!(press(&mut p, &[Key::Down], 5000), Outcome::Stay);
         assert_eq!(press(&mut p, &[Key::Down], 5100), Outcome::CloseDown);
         assert_eq!(press(&mut p, &[Key::Up, Key::Up], 9000), Outcome::Close);
+    }
+
+    #[test]
+    fn backlight_needs_ok_to_edit_so_right_moves_to_eye_comfort_and_left_right_only_change_when_editing() {
+        let _guard = TV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        tvcontrols::patch(|c| c.backlight = 50);
+        let mut p = panel();
+        // Navigate to Backlight (row 3, col 0)
+        press(&mut p, &[Key::Down, Key::Down, Key::Down], 0);
+        assert_eq!(cell_at(p.grid, p.row, p.x).0, Cell::Backlight);
+        assert!(!p.backlight_editing);
+        assert_eq!(p.caption(&tvcontrols::values()).as_deref(), Some("OK to adjust"));
+        // Right moves to Eye Comfort instead of changing brightness
+        press(&mut p, &[Key::Right], 0);
+        assert_eq!(cell_at(p.grid, p.row, p.x).0, Cell::Eye);
+        assert_eq!(tvcontrols::values().backlight, 50);
+        // Left moves back to Backlight without changing brightness
+        press(&mut p, &[Key::Left], 0);
+        assert_eq!(cell_at(p.grid, p.row, p.x).0, Cell::Backlight);
+        assert_eq!(tvcontrols::values().backlight, 50);
+        // OK enters editing mode
+        assert_eq!(press(&mut p, &[Key::Ok], 0), Outcome::Stay);
+        assert!(p.backlight_editing);
+        assert_eq!(p.caption(&tvcontrols::values()).as_deref(), Some("Left / Right to adjust · OK to confirm"));
+        // Left/Right now adjust brightness and stay on Backlight
+        press(&mut p, &[Key::Right, Key::Right], 0);
+        assert_eq!(cell_at(p.grid, p.row, p.x).0, Cell::Backlight);
+        assert_eq!(tvcontrols::values().backlight, 60);
+        press(&mut p, &[Key::Left], 0);
+        assert_eq!(tvcontrols::values().backlight, 55);
+        // OK confirms and leaves editing mode without closing panel
+        assert_eq!(press(&mut p, &[Key::Ok], 0), Outcome::Stay);
+        assert!(!p.backlight_editing);
+        // Right now moves to Eye Comfort again
+        press(&mut p, &[Key::Right], 0);
+        assert_eq!(cell_at(p.grid, p.row, p.x).0, Cell::Eye);
+        // Back also leaves editing mode without closing panel
+        press(&mut p, &[Key::Left, Key::Ok], 0);
+        assert!(p.backlight_editing);
+        assert_eq!(press(&mut p, &[Key::Back], 0), Outcome::Stay);
+        assert!(!p.backlight_editing);
+    }
+
+    #[test]
+    fn quick_settings_down_from_picture_selects_eye_comfort_instead_of_backlight() {
+        let mut p = panel();
+        p.grid = QUICK_GRID;
+        // Row 0: Sound (cols 0-1), Picture (cols 2-3); Row 1: Backlight (cols 0-2), Eye (col 3)
+        press(&mut p, &[Key::Right], 0);
+        assert_eq!(cell_at(p.grid, p.row, p.x).0, Cell::Picture);
+        press(&mut p, &[Key::Down], 0);
+        assert_eq!(cell_at(p.grid, p.row, p.x).0, Cell::Eye);
+        // Up back to Picture, then Down again stays on Eye
+        press(&mut p, &[Key::Up], 0);
+        assert_eq!(cell_at(p.grid, p.row, p.x).0, Cell::Picture);
+        press(&mut p, &[Key::Down], 0);
+        assert_eq!(cell_at(p.grid, p.row, p.x).0, Cell::Eye);
+        // Down from Sound lands on Backlight
+        press(&mut p, &[Key::Up, Key::Left], 0);
+        assert_eq!(cell_at(p.grid, p.row, p.x).0, Cell::Sound);
+        press(&mut p, &[Key::Down], 0);
+        assert_eq!(cell_at(p.grid, p.row, p.x).0, Cell::Backlight);
+    }
+
+    #[test]
+    fn pointer_hover_click_and_wheel_work_on_control_center_and_menus() {
+        let _guard = TV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        tvcontrols::patch(|c| {
+            c.backlight = 50;
+            c.sound_output = "tv_speaker".into();
+            c.pending_output = None;
+            c.picture = "normal".into();
+            c.bt_devices = vec![BtDevice { address: "30:7a:d2:34:90:61".into(), name: "AirPods".into(), state: "disconnected".into() }];
+        });
+        let mut p = panel();
+        let (left, top) = (DESIGN_W - p.corner.0 - CONTROLS_W, p.corner.1);
+        let center = |grid: Grid, cell: Cell| {
+            let (cx, cy, cw, ch) = cell_box(grid, cell);
+            (left + cx + cw / 2.0, top + cy + ch / 2.0)
+        };
+
+        // Hover over Backlight and use scroll wheel to change brightness quickly
+        let (bx, by) = center(p.grid, Cell::Backlight);
+        assert!(p.point_at(bx, by, 100, 160.0));
+        assert_eq!(cell_at(p.grid, p.row, p.x).0, Cell::Backlight);
+        let (out, hide) = p.wheel_at(1, 150, 160.0);
+        assert_eq!(out, Outcome::Stay);
+        assert!(!hide);
+        assert_eq!(tvcontrols::values().backlight, 55);
+        let (_, hide) = p.wheel_at(-1, 200, 160.0);
+        assert!(!hide);
+        assert_eq!(tvcontrols::values().backlight, 50);
+
+        // Clicking near the right end of Backlight sets brightness directly
+        let (bl_x, bl_y, bl_w, bl_h) = cell_box(p.grid, Cell::Backlight);
+        assert_eq!(p.click_at(left + bl_x + bl_w - 22.0, top + bl_y + bl_h / 2.0, 250, 160.0), Outcome::Stay);
+        assert_eq!(tvcontrols::values().backlight, 100);
+
+        // Hover over Sound and scroll down: auto-expands menu, moves to HDMI ARC (index 1), hides pointer
+        let (sx, sy) = center(p.grid, Cell::Sound);
+        assert!(p.point_at(sx, sy, 300, 160.0));
+        let (out, hide) = p.wheel_at(-1, 350, 160.0);
+        assert_eq!(out, Outcome::Stay);
+        assert!(hide);
+        assert!(p.scroll_selecting());
+        assert_eq!(p.menu.as_ref().map(|m| (m.cell, m.index)), Some((Cell::Sound, 1)));
+
+        // Scroll again while morph-open is still running: advances to AirPods (index 2)
+        let (_, hide) = p.wheel_at(-1, 400, 160.0);
+        assert!(hide);
+        assert_eq!(p.menu.as_ref().map(|m| m.index), Some(2));
+
+        // Clicking anywhere (even at Sound's original position) confirms the scrolled item (AirPods)
+        assert_eq!(p.click_at(sx, sy, 450, 160.0), Outcome::Toast("Connecting to AirPods".into(), false));
+        assert!(!p.scroll_selecting());
+
+        // After menu closes, hover Picture and scroll down -> expands Picture and scrolls
+        let (px, py) = center(p.grid, Cell::Picture);
+        assert!(p.point_at(px, py, 2000, 160.0));
+        let (_, hide) = p.wheel_at(-1, 2050, 160.0);
+        assert!(hide);
+        assert_eq!(p.menu.as_ref().map(|m| m.cell), Some(Cell::Picture));
+        let picked_idx = p.menu.as_ref().unwrap().index;
+        assert!(picked_idx > 0);
+        assert_eq!(p.click_at(10.0, 10.0, 2100, 160.0), Outcome::Stay);
+        assert_eq!(tvcontrols::values().picture, PICTURE_MODES[picked_idx]);
+
+        // Clicking outside the panel closes it
+        assert_eq!(p.click_at(100.0, 100.0, 3500, 160.0), Outcome::Close);
     }
 }

@@ -1087,6 +1087,40 @@ impl Home {
     }
 
     pub fn hit(&self, x: f32, y: f32, now: u32) -> Option<(Zone, usize)> {
+        if self.dock {
+            let top = BAR_TILES_TOP + self.sleep.at(now) * SLEEP_DROP;
+            return (0..self.bar_count.min(self.tiles.len())).find_map(|at| {
+                let left = tile_left(at) - TILE_GAP / 2.0;
+                (x >= left && x < left + TILE_W + TILE_GAP && y >= top - 20.0 && y < top + TILE_H + 20.0).then_some((Zone::Rows, at))
+            });
+        }
+        if self.zone == Zone::Menu {
+            let items = self.current_menu();
+            let (left, top) = menu_place(self.menu.anchor, items.len());
+            if x < left || x > left + MENU_W {
+                return None;
+            }
+            let pad = (MENU_ITEM_STEP - MENU_ITEM_H) / 2.0;
+            return (0..items.len()).find_map(|i| {
+                let iy = top + i as f32 * MENU_ITEM_STEP;
+                (y >= iy - pad && y <= iy + MENU_ITEM_H + pad).then_some((Zone::Menu, i))
+            });
+        }
+        if self.zone == Zone::Folder {
+            let (_, inside) = self.folder.as_ref()?;
+            let left = DESIGN_W / 2.0 - FOLDER_PANEL_W / 2.0;
+            let grid_top = FOLDER_PANEL_TOP + 30.0 + 38.0 + 22.0 + 6.0;
+            return (0..inside.len()).find_map(|i| {
+                let (col, row) = (i % FOLDER_COLUMNS, i / FOLDER_COLUMNS);
+                let tx = left + 36.0 + 6.0 + col as f32 * (FOLDER_TILE_W + FOLDER_TILE_GAP);
+                let ty = grid_top + row as f32 * FOLDER_ROW_STEP;
+                (x >= tx - FOLDER_TILE_GAP / 2.0
+                    && x <= tx + FOLDER_TILE_W + FOLDER_TILE_GAP / 2.0
+                    && y >= ty - 12.0
+                    && y <= ty + FOLDER_TILE_H + 36.0)
+                    .then_some((Zone::Folder, i))
+            });
+        }
         if !matches!(self.zone, Zone::Rows | Zone::Top) || self.moving.is_some() {
             return None;
         }
@@ -1106,29 +1140,89 @@ impl Home {
         })
     }
 
+    pub fn hit_live(&self, x: f32, y: f32, now: u32) -> Option<usize> {
+        if self.dock || !matches!(self.zone, Zone::Rows | Zone::Top) || self.moving.is_some() || self.live.is_empty() {
+            return None;
+        }
+        let top = self.live_top() + self.row_offset(self.row_count(), now);
+        if top - LIVE_TITLE_H > DESIGN_H || y < top - 20.0 || y >= top + TILE_H + 20.0 {
+            return None;
+        }
+        let offset = self.live_offset.at(now);
+        let step = TILE_W + TILE_GAP;
+        (0..self.live.len()).find(|&at| {
+            if !live_in_view(at, offset) {
+                return false;
+            }
+            let left = ROWS_EDGE + at as f32 * step - offset;
+            x >= left - TILE_GAP / 2.0 && x < left + TILE_W + TILE_GAP / 2.0
+        })
+    }
+
+    pub fn hit_any(&self, x: f32, y: f32, now: u32) -> bool {
+        self.hit(x, y, now).is_some() || self.hit_live(x, y, now).is_some()
+    }
+
+    pub fn overlay_open(&self) -> bool {
+        matches!(self.zone, Zone::Menu | Zone::Folder)
+    }
+
     pub fn point(&mut self, d: &Draw, x: f32, y: f32, now: u32) -> bool {
+        if self.dock {
+            return match self.hit(x, y, now) {
+                Some((_, at)) if at != self.focus => self.dock_select(d, at, now),
+                _ => false,
+            };
+        }
+        if self.zone == Zone::Menu {
+            return match self.hit(x, y, now) {
+                Some((_, at)) if self.menu.index != at => {
+                    self.menu.index = at;
+                    self.menu.confirm = false;
+                    true
+                }
+                _ => false,
+            };
+        }
+        if self.zone == Zone::Folder {
+            return match self.hit(x, y, now) {
+                Some((_, at)) if self.folder_index != at => {
+                    self.folder_index = at;
+                    true
+                }
+                _ => false,
+            };
+        }
         let target = self.hit(x, y, now);
+        let live_target = if target.is_none() { self.hit_live(x, y, now) } else { None };
         let (was_lower, was_shift) = (self.lower(), self.shift.to_value());
-        let before = (self.engaged, self.zone, self.focus, self.top_index);
-        match target {
-            Some((Zone::Top, at)) => {
+        let before = (self.engaged, self.zone, self.focus, self.top_index, self.in_live, self.live_at);
+        match (target, live_target) {
+            (Some((Zone::Top, at)), _) => {
                 self.engaged = true;
                 self.zone = Zone::Top;
+                self.in_live = false;
                 self.top_index = at;
             }
-            Some((_, at)) => {
+            (Some((_, at)), _) => {
                 self.engaged = true;
                 self.zone = Zone::Rows;
                 self.in_live = false;
                 self.focus = at;
             }
-            None if matches!(self.zone, Zone::Rows | Zone::Top) && self.moving.is_none() && !self.lower() => {
+            (None, Some(at)) => {
+                self.engaged = true;
+                self.zone = Zone::Rows;
+                self.in_live = true;
+                self.live_at = at;
+            }
+            (None, None) if matches!(self.zone, Zone::Rows | Zone::Top) && self.moving.is_none() && !self.lower() => {
                 self.engaged = false;
                 self.zone = Zone::Rows;
             }
-            None => {}
+            (None, None) => {}
         }
-        let changed = before != (self.engaged, self.zone, self.focus, self.top_index);
+        let changed = before != (self.engaged, self.zone, self.focus, self.top_index, self.in_live, self.live_at);
         if changed {
             self.animate_to_state(d, was_lower, was_shift, now);
         }
@@ -2301,6 +2395,32 @@ mod tests {
         assert_eq!(home.hit(tile_centre(0), FIRST_GRID_TOP + 70.0, 0), Some((Zone::Rows, 6)));
         assert_eq!(home.hit(pill_left(2) + PILL / 2.0, PILL_TOP + PILL / 2.0, 0), Some((Zone::Top, 2)));
         assert_eq!(home.hit(960.0, 400.0, 0), None);
+    }
+
+    #[test]
+    fn pointer_hits_dock_folder_and_hold_menu_items() {
+        let mut home = Home::new();
+        home.tiles = ["a", "b", "c"].iter().map(|id| Tile { app: app(id), bg: [0.0; 3], focus: Anim::still(0.0) }).collect();
+        home.bar_count = 3;
+        home.dock = true;
+        assert_eq!(home.hit(tile_centre(2), BAR_TILES_TOP + 70.0, 0), Some((Zone::Rows, 2)));
+        assert_eq!(home.hit(960.0, 200.0, 0), None);
+        home.dock = false;
+
+        // Open folder
+        home.folder = Some(("Games".into(), vec![Tile { app: app("x"), bg: [0.0; 3], focus: Anim::still(0.0) }, Tile { app: app("y"), bg: [0.0; 3], focus: Anim::still(0.0) }]));
+        home.zone = Zone::Folder;
+        let left = DESIGN_W / 2.0 - FOLDER_PANEL_W / 2.0;
+        let grid_top = FOLDER_PANEL_TOP + 30.0 + 38.0 + 22.0 + 6.0;
+        assert_eq!(home.hit(left + 42.0 + FOLDER_TILE_W + FOLDER_TILE_GAP + 50.0, grid_top + 40.0, 0), Some((Zone::Folder, 1)));
+        assert_eq!(home.hit(100.0, 100.0, 0), None);
+
+        // Open hold menu
+        home.moving = Some("a".into());
+        home.open_menu(false);
+        let (ml, mt) = menu_place(home.menu.anchor, home.current_menu().len());
+        assert_eq!(home.hit(ml + 50.0, mt + MENU_ITEM_STEP + 20.0, 0), Some((Zone::Menu, 1)));
+        assert_eq!(home.hit(10.0, 10.0, 0), None);
     }
 
     #[test]

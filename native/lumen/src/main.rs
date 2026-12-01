@@ -71,6 +71,8 @@ const SHOT_SETTLED_MS: u32 = 100_000;
 const FIXED_UNIX_NOW: u64 = 1_795_555_020;
 const SHOT_MAY_DIFFER_BY: i32 = 8;
 const SHOT_PIXELS_THAT_MAY_DIFFER: usize = 200;
+const SCROLL_WAKE_DIST: f32 = 64.0;
+const SCROLL_WAKE_MS: u32 = 250;
 
 type Job = Box<dyn FnOnce(&mut App) + Send>;
 static INBOX: Mutex<Vec<Job>> = Mutex::new(Vec::new());
@@ -124,6 +126,10 @@ pub struct App {
     wallpaper_clock: wallpaper::HomeClock,
     held_since: Option<u32>,
     touched_at: u32,
+    last_pointer: Option<(f32, f32)>,
+    cursor_hidden: bool,
+    scroll_cursor_anchor: Option<(f32, f32)>,
+    scroll_cursor_at: u32,
     preview: preview::Preview,
     placed_video: Option<[i32; 4]>,
     hold_fired: bool,
@@ -704,11 +710,22 @@ impl App {
     fn panel_key(&mut self, key: Key) {
         let Some(panel) = self.panel.as_mut() else { return };
         self.redraw = true;
-        match panel.key(&self.draw, key, ticks()) {
+        let outcome = panel.key(&self.draw, key, ticks());
+        self.handle_panel_outcome(outcome);
+    }
+
+    fn handle_panel_outcome(&mut self, outcome: control_center::Outcome) {
+        match outcome {
             control_center::Outcome::Stay => {}
-            control_center::Outcome::Close => panel.close(ticks(), &self.draw.look),
+            control_center::Outcome::Close => {
+                if let Some(panel) = self.panel.as_mut() {
+                    panel.close(ticks(), &self.draw.look);
+                }
+            }
             control_center::Outcome::CloseDown => {
-                panel.close(ticks(), &self.draw.look);
+                if let Some(panel) = self.panel.as_mut() {
+                    panel.close(ticks(), &self.draw.look);
+                }
                 self.home.go_to_bar(&self.draw, ticks());
             }
             control_center::Outcome::Open(id) => {
@@ -717,6 +734,7 @@ impl App {
             }
             control_center::Outcome::Action(what) => {
                 self.panel = None;
+                self.restore_cursor();
                 match what {
                     "art" if self.side.is_some() => return self.become_saver(&json!({"mode": "saver"})),
                     "art" => {
@@ -734,6 +752,9 @@ impl App {
                 self.tick_clock();
             }
             control_center::Outcome::Toast(text, error) => self.home.toast(&text, error, ticks()),
+        }
+        if !self.panel.as_ref().is_some_and(control_center::ControlCenter::scroll_selecting) {
+            self.restore_cursor();
         }
         if self.side.is_some() && self.panel.as_ref().is_none_or(control_center::ControlCenter::closing) {
             self.close_side();
@@ -867,26 +888,184 @@ impl App {
         }
     }
 
-    fn pointer_moved(&mut self, x: i32, y: i32) {
-        self.touched_at = ticks();
-        if self.screen.is_some() || self.panel.is_some() || self.saver.is_some() || self.guide.is_some() || self.side.is_some() || self.hidden {
+    fn design_point(&self, x: i32, y: i32) -> (f32, f32) {
+        (x as f32 * DESIGN_W / self.draw.gfx.screen_w.max(1) as f32, y as f32 * DESIGN_H / self.draw.gfx.screen_h.max(1) as f32)
+    }
+
+    fn set_cursor_visible(&mut self, visible: bool) {
+        let hidden = !visible;
+        if self.cursor_hidden == hidden {
             return;
         }
-        let (dx, dy) = (x as f32 * DESIGN_W / self.draw.gfx.screen_w as f32, y as f32 * DESIGN_H / self.draw.gfx.screen_h as f32);
+        self.cursor_hidden = hidden;
+        if visible {
+            self.scroll_cursor_anchor = None;
+        }
+        #[cfg(feature = "webos")]
+        unsafe {
+            lumen_set_cursor_visible(if visible { 1 } else { 0 });
+        }
+        #[cfg(not(feature = "webos"))]
+        unsafe {
+            SDL_ShowCursor(if visible { SDL_ENABLE } else { SDL_DISABLE });
+        }
+    }
+
+    fn hide_cursor_for_scroll(&mut self, anchor: Option<(f32, f32)>, now: u32) {
+        if !self.cursor_hidden {
+            self.scroll_cursor_anchor = anchor;
+        }
+        self.scroll_cursor_at = now;
+        self.set_cursor_visible(false);
+    }
+
+    pub(crate) fn restore_cursor(&mut self) {
+        self.set_cursor_visible(true);
+    }
+
+    fn pointer_moved(&mut self, x: i32, y: i32) {
+        let now = ticks();
+        self.touched_at = now;
+        if self.hidden || self.quit_at.is_some() || self.saver.is_some() || self.saver_at.is_some() {
+            return;
+        }
+        let (dx, dy) = self.design_point(x, y);
+        if self.cursor_hidden {
+            let still_scrolling = self.panel.as_ref().is_some_and(|p| !p.closing() && p.scroll_selecting());
+            if !still_scrolling {
+                self.restore_cursor();
+            } else {
+                let cooled = now.wrapping_sub(self.scroll_cursor_at) >= SCROLL_WAKE_MS;
+                let far = self.scroll_cursor_anchor.map_or(true, |(ax, ay)| (dx - ax).hypot(dy - ay) >= SCROLL_WAKE_DIST);
+                if !(cooled && far) {
+                    return;
+                }
+                self.restore_cursor();
+            }
+        }
+        self.last_pointer = Some((dx, dy));
+        if self.side == Some(side_apps::Side::Dock) {
+            if self.home.point(&self.draw, dx, dy, now) {
+                self.redraw = true;
+            }
+            return;
+        }
+        if self.guide.is_some() {
+            self.guide_point(dx, dy);
+            return;
+        }
+        if let Some(screen) = self.screen.as_mut() {
+            if screen.point(&self.draw, dx, dy, now) {
+                self.redraw = true;
+            }
+            return;
+        }
         if let Some(lab) = self.lab.as_mut() {
             if lab.point(dx, dy) {
                 self.redraw = true;
             }
             return;
         }
-        if self.home.point(&self.draw, dx, dy, ticks()) {
+        if let Some(panel) = self.panel.as_mut() {
+            if !panel.closing() && panel.point(&self.draw, dx, dy, now) {
+                self.redraw = true;
+            }
+            return;
+        }
+        if self.home.point(&self.draw, dx, dy, now) {
             self.redraw = true;
         }
     }
 
-    fn pointer_on_something(&self, x: i32, y: i32) -> bool {
-        let (dx, dy) = (x as f32 * DESIGN_W / self.draw.gfx.screen_w as f32, y as f32 * DESIGN_H / self.draw.gfx.screen_h as f32);
-        self.panel.is_some() || self.saver.is_some() || self.home.hit(dx, dy, ticks()).is_some() || !self.home.resting_zone()
+    fn pointer_down(&mut self, x: i32, y: i32) {
+        let now = ticks();
+        self.touched_at = now;
+        if self.hidden || self.quit_at.is_some() || self.saver_at.is_some() {
+            return;
+        }
+        if self.saver.is_some() {
+            return self.ok_down();
+        }
+        let (dx, dy) = self.design_point(x, y);
+        if self.side == Some(side_apps::Side::Dock) {
+            if self.home.point(&self.draw, dx, dy, now) {
+                self.redraw = true;
+            }
+            if self.home.hit_any(dx, dy, now) {
+                self.ok_down();
+            } else {
+                self.close_side();
+            }
+            return;
+        }
+        if self.guide.is_some() {
+            self.guide_point(dx, dy);
+            if self.guide_hit(dx, dy) {
+                self.ok_down();
+            } else if self.over_live_tv {
+                self.close_guide();
+            }
+            return;
+        }
+        if let Some(screen) = self.screen.as_mut() {
+            if screen.point(&self.draw, dx, dy, now) {
+                self.redraw = true;
+            }
+            if screen.hit(&self.draw, dx, dy, now) {
+                self.ok_down();
+            }
+            return;
+        }
+        if let Some(lab) = self.lab.as_mut() {
+            if lab.point(dx, dy) {
+                self.redraw = true;
+            }
+            self.ok_down();
+            return;
+        }
+        if self.panel.as_ref().is_some_and(control_center::ControlCenter::closing) {
+            if self.side.is_some() {
+                return;
+            }
+            self.panel = None;
+            self.restore_cursor();
+        }
+        if let Some(panel) = self.panel.as_mut() {
+            self.redraw = true;
+            let outcome = panel.click(&self.draw, dx, dy, now);
+            self.handle_panel_outcome(outcome);
+            return;
+        }
+        self.pointer_moved(x, y);
+        if self.home.overlay_open() && !self.home.hit_any(dx, dy, now) {
+            self.key(Key::Back);
+        } else if self.home.hit_any(dx, dy, now) || !self.home.resting_zone() {
+            self.ok_down();
+        }
+    }
+
+    fn pointer_wheel(&mut self, y: i32) {
+        let now = ticks();
+        self.touched_at = now;
+        if y == 0 || self.hidden || self.quit_at.is_some() || self.saver_at.is_some() {
+            return;
+        }
+        if self.saver.is_some() || self.side == Some(side_apps::Side::Dock) || self.guide.is_some() || self.screen.is_some() || self.lab.is_some() {
+            return self.key(if y > 0 { Key::Up } else { Key::Down });
+        }
+        if let Some(panel) = self.panel.as_mut() {
+            if !panel.closing() {
+                let (outcome, hide_pointer) = panel.wheel(&self.draw, y, now);
+                self.redraw = true;
+                self.handle_panel_outcome(outcome);
+                if hide_pointer {
+                    let anchor = self.last_pointer;
+                    self.hide_cursor_for_scroll(anchor, now);
+                }
+                return;
+            }
+        }
+        self.key(if y > 0 { Key::Up } else { Key::Down });
     }
 
     fn ok_down(&mut self) {
@@ -1012,6 +1191,7 @@ impl App {
         match event {
             SDL_WINDOWEVENT_FOCUS_LOST if self.alone => note!("focus lost: the screensaver stays until a key"),
             SDL_WINDOWEVENT_FOCUS_LOST => {
+                self.restore_cursor();
                 self.close_saver();
                 self.hidden = true;
                 self.home.hidden(&mut self.draw);
@@ -1095,6 +1275,7 @@ impl App {
         }
         if self.panel.as_ref().is_some_and(|p| p.closed(now)) {
             self.panel = None;
+            self.restore_cursor();
         }
     }
 
@@ -1408,6 +1589,10 @@ fn run() -> i32 {
         wallpaper_clock: wallpaper::HomeClock::default(),
         held_since: None,
         touched_at: 0,
+        last_pointer: None,
+        cursor_hidden: false,
+        scroll_cursor_anchor: None,
+        scroll_cursor_at: 0,
         preview: preview::Preview::new(),
         placed_video: None,
         hold_fired: false,
@@ -1476,10 +1661,7 @@ fn run() -> i32 {
                 SDL_MOUSEBUTTONDOWN => {
                     let (x, y, button) = unsafe { (e.button.x, e.button.y, e.button.button) };
                     if button == 1 {
-                        app.pointer_moved(x, y);
-                        if app.pointer_on_something(x, y) {
-                            app.ok_down();
-                        }
+                        app.pointer_down(x, y);
                     }
                 }
                 SDL_MOUSEBUTTONUP => {
@@ -1489,9 +1671,7 @@ fn run() -> i32 {
                 }
                 SDL_MOUSEWHEEL => {
                     let y = unsafe { e.wheel.y };
-                    if y != 0 {
-                        app.key(if y > 0 { Key::Up } else { Key::Down });
-                    }
+                    app.pointer_wheel(y);
                 }
                 SDL_KEYUP => {
                     let (sym, scancode) = unsafe { (e.key.keysym.sym, e.key.keysym.scancode) };
@@ -1574,6 +1754,7 @@ fn run() -> i32 {
         }
     }
 
+    app.restore_cursor();
     app.close_preview_now();
     note!("RSS {} kB, peak {} kB", status_kb("VmRSS"), status_kb("VmHWM"));
     unsafe {

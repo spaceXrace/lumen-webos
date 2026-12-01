@@ -127,6 +127,8 @@ pub const SDL_WINDOWEVENT_FOCUS_GAINED: u8 = 12;
 pub const SDL_WINDOWEVENT_FOCUS_LOST: u8 = 13;
 pub const SDL_PIXELFORMAT_RGBA32: u32 = 0x16762004;
 pub const SDL_BLENDMODE_NONE: c_int = 0;
+pub const SDL_DISABLE: c_int = 0;
+pub const SDL_ENABLE: c_int = 1;
 pub const IMG_INIT_JPG: c_int = 1;
 pub const IMG_INIT_PNG: c_int = 2;
 
@@ -293,6 +295,7 @@ extern "C" {
     pub fn SDL_PushEvent(event: *mut SDL_Event) -> c_int;
     pub fn SDL_Quit();
     pub fn SDL_RaiseWindow(window: *mut SDL_Window);
+    pub fn SDL_ShowCursor(toggle: c_int) -> c_int;
     pub fn SDL_ShowWindow(window: *mut SDL_Window);
     pub fn SDL_HideWindow(window: *mut SDL_Window);
     pub fn SDL_SetHint(name: *const c_char, value: *const c_char) -> c_int;
@@ -336,6 +339,7 @@ extern "C" {
 #[cfg(feature = "webos")]
 extern "C" {
     pub fn lumen_shell_state(state: c_int) -> c_int;
+    pub fn lumen_set_cursor_visible(visible: c_int);
     pub fn lumen_luna_open(name: *const c_char) -> *mut c_char;
     pub fn lumen_luna_send(uri: *const c_char, payload: *const c_char, subscribe: c_int, timeout_ms: c_int, call: extern "C" fn(*const c_char, *mut c_void), user: *mut c_void) -> *mut c_char;
     pub fn lumen_luna_wait();

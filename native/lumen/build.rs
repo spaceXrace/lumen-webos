@@ -33,7 +33,7 @@ fn main() {
     println!("cargo:rustc-link-lib=freetype");
     println!("cargo:rustc-link-lib=curl");
     if webos {
-        for library in ["wayland-webos-client", "wayland-client", "luna-service2", "glib-2.0"] {
+        for library in ["wayland-webos-client", "wayland-client", "luna-service2", "glib-2.0", "dl"] {
             println!("cargo:rustc-link-lib={library}");
         }
         println!("cargo:rerun-if-changed=src/harfbuzz_missing_from_sdk.c");

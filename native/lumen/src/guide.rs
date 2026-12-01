@@ -240,7 +240,7 @@ impl Guide {
         self.scroll.set(self.top_row(count) as f32);
     }
 
-    fn set_at(&mut self, at: usize, count: usize, look: &Look, now: u32) {
+    fn focus_at(&mut self, at: usize, count: usize, look: &Look, now: u32) {
         let at = at.min(count.saturating_sub(1));
         self.moved = true;
         if at != self.at {
@@ -252,7 +252,109 @@ impl Guide {
             self.lifted = at;
             self.at = at;
         }
+    }
+
+    fn set_at(&mut self, at: usize, count: usize, look: &Look, now: u32) {
+        self.focus_at(at, count, look, now);
         self.scroll.go(self.top_row(count) as f32, look.scroll_ms, &EASE_SCROLL, now);
+    }
+
+    fn rail_hit(&self, x: f32, y: f32) -> Option<usize> {
+        if self.over_live_tv && self.view == View::Full {
+            return None;
+        }
+        let max_x = if self.on_rail { RAIL_W } else { 16.0 + RAIL_ITEM + 8.0 };
+        if x < 0.0 || x > max_x {
+            return None;
+        }
+        let rail_top = if self.over_live_tv { 150.0 } else { 200.0 };
+        (0..self.rail_items().len()).find(|&k| {
+            let ry = rail_top + k as f32 * RAIL_STEP;
+            y >= ry - 6.0 && y <= ry + RAIL_ITEM + 6.0
+        })
+    }
+
+    fn row_hit(&self, x: f32, y: f32, now: u32, live: &Live, t: u64) -> Option<(usize, Option<u64>)> {
+        let count = live.channels.len();
+        if count == 0 {
+            return None;
+        }
+        let top = self.scroll.at(now);
+        if self.view == View::Full {
+            if y < FG_TOP || y > FG_TOP + 570.0 || x < EDGE || x > DESIGN_W - EDGE {
+                return None;
+            }
+            for i in rows_in_view(top, FG_IN_VIEW, count) {
+                let ry = FG_TOP + 10.0 + (i as f32 - top) * FG_STEP;
+                if y >= ry - 5.0 && y <= ry + FG_ROW_H + 5.0 {
+                    let mut picked_anchor = None;
+                    if x >= FG_LINE {
+                        let base = half_hour(t);
+                        let last_win = base.max(base + livetv::SCHEDULE_HOURS * 3600 - SPAN);
+                        let win = self.win.clamp(base, last_win);
+                        let win_end = win + SPAN;
+                        let x_of = |at: u64| ((at.clamp(win, win_end) - win) as f32 * GRID_W / SPAN as f32).round();
+                        let list = live.listings.get(&live.channels[i].signal).map_or(&[][..], Vec::as_slice);
+                        for p in in_window(list, win, win_end) {
+                            let left = FG_LINE + x_of(p.start);
+                            let width = x_of(p.end) - x_of(p.start) - 8.0;
+                            if width > 0.0 && x >= left && x <= left + width + 8.0 {
+                                picked_anchor = Some(p.start.max(t));
+                                break;
+                            }
+                        }
+                    }
+                    return Some((i, picked_anchor));
+                }
+            }
+            return None;
+        }
+        let over = self.over_live_tv;
+        let (view_y, view_h) = if over { (136.0, 930.0) } else { (192.0, 804.0) };
+        let (row_x, row_w) = if over { (120.0, 724.0) } else { (EDGE, DESIGN_W - 2.0 * EDGE) };
+        if x < row_x || x > row_x + row_w || y < view_y || y > view_y + view_h {
+            return None;
+        }
+        let (in_view, _) = self.list_window();
+        for i in rows_in_view(top, in_view, count) {
+            let ry = view_y + 12.0 + (i as f32 - top) * ROW_STEP;
+            if y >= ry - 6.0 && y <= ry + ROW_H + 6.0 {
+                return Some((i, None));
+            }
+        }
+        None
+    }
+
+    pub fn hit(&self, x: f32, y: f32, now: u32, live: &Live, t: u64) -> bool {
+        if self.on_rail {
+            return self.rail_hit(x, y).is_some();
+        }
+        self.rail_hit(x, y).is_some() || self.row_hit(x, y, now, live, t).is_some()
+    }
+
+    pub fn point(&mut self, look: &Look, x: f32, y: f32, now: u32, live: &Live, t: u64) -> bool {
+        if let Some(k) = self.rail_hit(x, y) {
+            let changed = !self.on_rail || self.rail_at != k;
+            if !self.on_rail {
+                self.open_rail(now);
+            }
+            self.rail_at = k;
+            return changed;
+        }
+        if self.on_rail {
+            if x > RAIL_W + 24.0 {
+                self.close_rail(now);
+                return true;
+            }
+            return false;
+        }
+        let Some((i, anchor)) = self.row_hit(x, y, now, live, t) else { return false };
+        let was = (self.at, self.anchor);
+        self.focus_at(i, live.channels.len(), look, now);
+        if let Some(a) = anchor {
+            self.anchor = a;
+        }
+        was != (self.at, self.anchor)
     }
 
     fn open_rail(&mut self, now: u32) {
@@ -899,6 +1001,22 @@ impl crate::App {
         }
     }
 
+    pub fn guide_point(&mut self, x: f32, y: f32) -> bool {
+        let t = self.unix_minute();
+        let Some(guide) = self.guide.as_mut() else { return false };
+        let changed = guide.point(&self.draw.look, x, y, crate::ticks(), &self.live, t);
+        if changed {
+            self.live.focus.store(guide.at(), std::sync::atomic::Ordering::Relaxed);
+            self.redraw = true;
+        }
+        changed
+    }
+
+    pub fn guide_hit(&self, x: f32, y: f32) -> bool {
+        let t = self.unix_minute();
+        self.guide.as_ref().is_some_and(|g| g.hit(x, y, crate::ticks(), &self.live, t))
+    }
+
     pub fn guide_wait_ms(&mut self) -> Option<u32> {
         let waited = self.guide.as_mut()?.wake_in(crate::ticks())?;
         if waited == 0 {
@@ -994,5 +1112,31 @@ mod tests {
         guide.key(&look, Key::Left, 0, &live, AT_21_17);
         guide.key(&look, Key::Up, 0, &live, AT_21_17);
         assert_eq!(guide.key(&look, Key::Ok, 0, &live, AT_21_17), Outcome::Mode(false));
+    }
+
+    #[test]
+    fn pointer_focuses_guide_rows_rail_and_full_guide_programmes() {
+        let live = live_with(vec![programme("News", 0, 30), programme("Film", 30, 150)]);
+        let look = Look::defaults();
+        let mut guide = Guide::new(false, false, AT_21_17);
+        // Hover over channel row 2
+        let row2_y = 192.0 + 12.0 + 2.0 * ROW_STEP + ROW_H / 2.0;
+        assert!(guide.hit(EDGE + 100.0, row2_y, 0, &live, AT_21_17));
+        assert!(guide.point(&look, EDGE + 100.0, row2_y, 0, &live, AT_21_17));
+        assert_eq!(guide.at(), 2);
+        // Hover over collapsed rail item 1 ("Full guide") opens rail
+        assert!(guide.point(&look, 40.0, 200.0 + RAIL_STEP + RAIL_ITEM / 2.0, 0, &live, AT_21_17));
+        assert!(guide.on_rail);
+        assert_eq!(guide.rail_at, 1);
+        // Moving right past rail closes it
+        assert!(guide.point(&look, RAIL_W + 60.0, row2_y, 0, &live, AT_21_17));
+        assert!(!guide.on_rail);
+        // Full guide: hover over second programme ("Film", 30..150 min) in channel 0
+        let mut full = Guide::new(true, false, AT_21_17);
+        let prog_x = FG_LINE + (30.0 / 120.0) * GRID_W + 40.0;
+        let row0_y = FG_TOP + 10.0 + FG_ROW_H / 2.0;
+        assert!(full.point(&look, prog_x, row0_y, 0, &live, AT_21_17));
+        assert_eq!(full.at(), 0);
+        assert_eq!(full.anchor, AT_21_00 + 30 * 60);
     }
 }
