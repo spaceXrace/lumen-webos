@@ -400,6 +400,7 @@ impl App {
         self.fetch_a_wallpaper_if_wanted();
         self.ask_for_weather();
         self.read_open_apps();
+        tvcontrols::read_backlight();
     }
 
     fn read_open_apps(&self) {
@@ -1494,6 +1495,9 @@ fn run() -> i32 {
         }
         if bus::start(&side_apps::bus_name(&args)) {
             bus::subscribe(REGISTER, json!({}), heard_from_the_app_manager);
+            if side == Some(side_apps::Side::Quick) {
+                tvcontrols::read_all();
+            }
         }
         if SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS) != 0 {
             note!("SDL_Init: {}", sdl_error());

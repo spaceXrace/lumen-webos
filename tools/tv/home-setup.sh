@@ -502,7 +502,18 @@ overlay_feature () {
 clear_bt_last_soundout () {
   [ -f "$BT_AUDIO_DB" ] || return 0
   grep -q '"isLastSoundOutBluetooth"[[:space:]]*:[[:space:]]*true' "$BT_AUDIO_DB" 2>/dev/null || return 0
-  if command -v python3 >/dev/null 2>&1; then
+  if command -v node >/dev/null 2>&1; then
+    node -e '
+      var fs = require("fs"), p = process.argv[1];
+      var d = JSON.parse(fs.readFileSync(p, "utf8"));
+      if (d && d.isLastSoundOutBluetooth) {
+        d.isLastSoundOutBluetooth = false;
+        var tmp = p + ".tmp";
+        fs.writeFileSync(tmp, JSON.stringify(d, null, 4) + "\n");
+        fs.renameSync(tmp, p);
+      }
+    ' "$BT_AUDIO_DB" 2>/dev/null
+  elif command -v python3 >/dev/null 2>&1; then
     python3 - "$BT_AUDIO_DB" <<'PY' 2>/dev/null
 import json, os, sys
 p = sys.argv[1]

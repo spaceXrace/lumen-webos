@@ -736,8 +736,9 @@ impl ControlCenter {
     }
 
     fn adjust_backlight(&mut self, by: i32) {
-        let level = (tvcontrols::values().backlight + by).clamp(0, 100);
-        tvcontrols::patch(|c| c.backlight = level);
+        let Some(current) = tvcontrols::values().backlight else { return };
+        let level = (current + by).clamp(0, 100);
+        tvcontrols::patch(|c| c.backlight = Some(level));
         backlight_soon(level);
     }
 
@@ -747,7 +748,7 @@ impl ControlCenter {
         let inset = 22.0;
         let t = ((x - (left + cx + inset)) / (cw - 2.0 * inset)).clamp(0.0, 1.0);
         let level = ((t * 100.0 / BACKLIGHT_STEP as f32).round() as i32 * BACKLIGHT_STEP).clamp(0, 100);
-        tvcontrols::patch(|c| c.backlight = level);
+        tvcontrols::patch(|c| c.backlight = Some(level));
         backlight_soon(level);
     }
 
@@ -1427,9 +1428,11 @@ impl ControlCenter {
             Cell::Sound | Cell::Picture | Cell::Clock | Cell::Sleep => Self::row_inside(d, &self.tile_row(cell, values), cx, cy, k, alpha),
             Cell::Backlight => {
                 let editing = self.backlight_editing;
-                let fill = backlight_fill(d, w, h, values.backlight);
-                let fill_alpha = if editing { alpha } else { (FILL_UNFOCUSED + (1.0 - FILL_UNFOCUSED) * f) * alpha };
-                d.picture(fill, cx - w * k / 2.0, cy - h * k / 2.0, w * k, h * k, fill_alpha);
+                if let Some(level) = values.backlight {
+                    let fill = backlight_fill(d, w, h, level);
+                    let fill_alpha = if editing { alpha } else { (FILL_UNFOCUSED + (1.0 - FILL_UNFOCUSED) * f) * alpha };
+                    d.picture(fill, cx - w * k / 2.0, cy - h * k / 2.0, w * k, h * k, fill_alpha);
+                }
                 let left = -w / 2.0 + 22.0;
                 let ink = if editing { ACCENT_ON } else { GLYPH_INK };
                 let glyph_alpha = if editing { alpha } else { GLYPH_ALPHA * alpha };
@@ -1437,9 +1440,11 @@ impl ControlCenter {
                 if let Some(text) = d.text(cell_label(cell), &NAME) {
                     text.draw_scaled(d, cx + (left + 34.0 + 12.0) * k, cy + 8.0 * k, k, alpha);
                 }
-                let num_style = if editing { Style { ink: ACCENT_ON, ..NUMBER } } else { NUMBER };
-                if let Some(text) = d.text(&values.backlight.to_string(), &num_style) {
-                    text.draw_scaled(d, cx + (w / 2.0 - 26.0) * k - text.advance * k, cy + 8.0 * k, k, alpha);
+                if let Some(level) = values.backlight {
+                    let num_style = if editing { Style { ink: ACCENT_ON, ..NUMBER } } else { NUMBER };
+                    if let Some(text) = d.text(&level.to_string(), &num_style) {
+                        text.draw_scaled(d, cx + (w / 2.0 - 26.0) * k - text.advance * k, cy + 8.0 * k, k, alpha);
+                    }
                 }
             }
             _ => {
@@ -1455,8 +1460,6 @@ impl ControlCenter {
         }
         match cell_at(self.grid, self.row, self.x).0 {
             Cell::Restart if self.restart_asked => Some("Press OK again".to_string()),
-            Cell::Backlight if self.backlight_editing => Some("Left / Right to adjust · OK to confirm".to_string()),
-            Cell::Backlight => Some("OK to adjust".to_string()),
             Cell::Eye => Some(format!("Eye Comfort: {}", if values.eye_comfort { "On" } else { "Off" })),
             cell @ (Cell::Settings | Cell::Art | Cell::ScreenOff | Cell::Restart) => Some(cell_label(cell).to_string()),
             _ => None,
@@ -1912,31 +1915,31 @@ mod tests {
     #[test]
     fn backlight_needs_ok_to_edit_so_right_moves_to_eye_comfort_and_left_right_only_change_when_editing() {
         let _guard = TV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        tvcontrols::patch(|c| c.backlight = 50);
+        tvcontrols::patch(|c| c.backlight = Some(50));
         let mut p = panel();
         // Navigate to Backlight (row 3, col 0)
         press(&mut p, &[Key::Down, Key::Down, Key::Down], 0);
         assert_eq!(cell_at(p.grid, p.row, p.x).0, Cell::Backlight);
         assert!(!p.backlight_editing);
-        assert_eq!(p.caption(&tvcontrols::values()).as_deref(), Some("OK to adjust"));
+        assert_eq!(p.caption(&tvcontrols::values()), None);
         // Right moves to Eye Comfort instead of changing brightness
         press(&mut p, &[Key::Right], 0);
         assert_eq!(cell_at(p.grid, p.row, p.x).0, Cell::Eye);
-        assert_eq!(tvcontrols::values().backlight, 50);
+        assert_eq!(tvcontrols::values().backlight, Some(50));
         // Left moves back to Backlight without changing brightness
         press(&mut p, &[Key::Left], 0);
         assert_eq!(cell_at(p.grid, p.row, p.x).0, Cell::Backlight);
-        assert_eq!(tvcontrols::values().backlight, 50);
+        assert_eq!(tvcontrols::values().backlight, Some(50));
         // OK enters editing mode
         assert_eq!(press(&mut p, &[Key::Ok], 0), Outcome::Stay);
         assert!(p.backlight_editing);
-        assert_eq!(p.caption(&tvcontrols::values()).as_deref(), Some("Left / Right to adjust · OK to confirm"));
+        assert_eq!(p.caption(&tvcontrols::values()), None);
         // Left/Right now adjust brightness and stay on Backlight
         press(&mut p, &[Key::Right, Key::Right], 0);
         assert_eq!(cell_at(p.grid, p.row, p.x).0, Cell::Backlight);
-        assert_eq!(tvcontrols::values().backlight, 60);
+        assert_eq!(tvcontrols::values().backlight, Some(60));
         press(&mut p, &[Key::Left], 0);
-        assert_eq!(tvcontrols::values().backlight, 55);
+        assert_eq!(tvcontrols::values().backlight, Some(55));
         // OK confirms and leaves editing mode without closing panel
         assert_eq!(press(&mut p, &[Key::Ok], 0), Outcome::Stay);
         assert!(!p.backlight_editing);
@@ -1948,6 +1951,10 @@ mod tests {
         assert!(p.backlight_editing);
         assert_eq!(press(&mut p, &[Key::Back], 0), Outcome::Stay);
         assert!(!p.backlight_editing);
+        // Before backlight is read, relative adjustment does not invent a 100% value
+        tvcontrols::patch(|c| c.backlight = None);
+        press(&mut p, &[Key::Ok, Key::Left], 0);
+        assert_eq!(tvcontrols::values().backlight, None);
     }
 
     #[test]
@@ -1975,7 +1982,7 @@ mod tests {
     fn pointer_hover_click_and_wheel_work_on_control_center_and_menus() {
         let _guard = TV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         tvcontrols::patch(|c| {
-            c.backlight = 50;
+            c.backlight = Some(50);
             c.sound_output = "tv_speaker".into();
             c.pending_output = None;
             c.picture = "normal".into();
@@ -1995,15 +2002,15 @@ mod tests {
         let (out, hide) = p.wheel_at(1, 150, 160.0);
         assert_eq!(out, Outcome::Stay);
         assert!(!hide);
-        assert_eq!(tvcontrols::values().backlight, 55);
+        assert_eq!(tvcontrols::values().backlight, Some(55));
         let (_, hide) = p.wheel_at(-1, 200, 160.0);
         assert!(!hide);
-        assert_eq!(tvcontrols::values().backlight, 50);
+        assert_eq!(tvcontrols::values().backlight, Some(50));
 
         // Clicking near the right end of Backlight sets brightness directly
         let (bl_x, bl_y, bl_w, bl_h) = cell_box(p.grid, Cell::Backlight);
         assert_eq!(p.click_at(left + bl_x + bl_w - 22.0, top + bl_y + bl_h / 2.0, 250, 160.0), Outcome::Stay);
-        assert_eq!(tvcontrols::values().backlight, 100);
+        assert_eq!(tvcontrols::values().backlight, Some(100));
 
         // Hover over Sound and scroll down: auto-expands menu, moves to HDMI ARC (index 1), hides pointer
         let (sx, sy) = center(p.grid, Cell::Sound);

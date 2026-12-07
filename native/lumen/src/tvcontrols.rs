@@ -2,8 +2,10 @@ use crate::root;
 use serde_json::Value;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 const ON_TV: bool = cfg!(feature = "webos");
+const READ_ALL_DEDUP: Duration = Duration::from_millis(500);
 
 pub const DEFAULT_SOUND_OUTPUTS: [&str; 2] = ["tv_speaker", "external_arc"];
 
@@ -28,13 +30,14 @@ pub struct Controls {
     pub sound_output: String,
     pub bt_devices: Vec<BtDevice>,
     pub pending_output: Option<PendingOutput>,
-    pub backlight: i32,
+    pub backlight: Option<i32>,
     pub eye_comfort: bool,
     pub sleep: String,
 }
 
 static LAST: Mutex<Option<Controls>> = Mutex::new(None);
 static AUDIO_GEN: AtomicU64 = AtomicU64::new(0);
+static READ_ALL_AT: Mutex<Option<Instant>> = Mutex::new(None);
 
 pub fn next_audio_gen() -> u64 {
     AUDIO_GEN.fetch_add(1, Ordering::SeqCst) + 1
@@ -47,7 +50,7 @@ fn before_any_read() -> Controls {
         sound_output: "tv_speaker".into(),
         bt_devices: Vec::new(),
         pending_output: None,
-        backlight: 100,
+        backlight: if ON_TV { None } else { Some(100) },
         eye_comfort: false,
         sleep: "off".into(),
     }
@@ -256,6 +259,13 @@ pub fn read_all() {
     if !ON_TV {
         return;
     }
+    if let Ok(mut at) = READ_ALL_AT.lock() {
+        if at.is_some_and(|t| t.elapsed() < READ_ALL_DEDUP) {
+            return;
+        }
+        *at = Some(Instant::now());
+    }
+    read_backlight();
     read_audio();
     root::get_setting("pictureMode", |v| {
         if let Some(mode) = v.ok().filter(|m| !m.is_empty()) {
@@ -277,7 +287,6 @@ pub fn read_all() {
             patch(|c| c.eye_comfort = mode == "on");
         }
     });
-    read_backlight();
 }
 
 pub fn read_backlight() {
@@ -286,7 +295,7 @@ pub fn read_backlight() {
     }
     root::get_setting("backlight", |v| {
         if let Some(level) = v.ok().as_deref().and_then(backlight_level) {
-            patch(|c| c.backlight = level);
+            patch(|c| c.backlight = Some(level));
         }
     });
 }
