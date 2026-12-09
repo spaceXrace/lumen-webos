@@ -125,6 +125,7 @@ pub struct App {
     weather_asked_at: Option<Instant>,
     wallpaper_clock: wallpaper::HomeClock,
     held_since: Option<u32>,
+    panel_release_ok: bool,
     touched_at: u32,
     last_pointer: Option<(f32, f32)>,
     cursor_hidden: bool,
@@ -853,6 +854,7 @@ impl App {
 
     fn key(&mut self, key: Key) {
         self.touched_at = ticks();
+        self.panel_release_ok = false;
         if self.quit_at.is_some() {
             return;
         }
@@ -968,7 +970,7 @@ impl App {
             return;
         }
         if let Some(panel) = self.panel.as_mut() {
-            if !panel.closing() && panel.point(&self.draw, dx, dy, now) {
+            if !self.panel_release_ok && !panel.closing() && panel.point(&self.draw, dx, dy, now) {
                 self.redraw = true;
             }
             return;
@@ -1032,7 +1034,14 @@ impl App {
             self.restore_cursor();
         }
         if let Some(panel) = self.panel.as_mut() {
+            if self.panel_release_ok {
+                return;
+            }
             self.redraw = true;
+            if panel.click_on_release(&self.draw, dx, dy, now) {
+                self.panel_release_ok = true;
+                return;
+            }
             let outcome = panel.click(&self.draw, dx, dy, now);
             self.handle_panel_outcome(outcome);
             return;
@@ -1048,6 +1057,7 @@ impl App {
     fn pointer_wheel(&mut self, y: i32) {
         let now = ticks();
         self.touched_at = now;
+        self.panel_release_ok = false;
         if y == 0 || self.hidden || self.quit_at.is_some() || self.saver_at.is_some() {
             return;
         }
@@ -1069,8 +1079,24 @@ impl App {
         self.key(if y > 0 { Key::Up } else { Key::Down });
     }
 
+    fn panel_waits_for_ok_release(&self) -> bool {
+        self.quit_at.is_none()
+            && self.saver.is_none()
+            && self.saver_at.is_none()
+            && self.side != Some(side_apps::Side::Dock)
+            && self.guide.is_none()
+            && self.screen.is_none()
+            && self.lab.is_none()
+            && self.panel.as_ref().is_some_and(control_center::ControlCenter::ok_on_release)
+    }
+
     fn ok_down(&mut self) {
-        if self.held_since.is_some() {
+        if self.held_since.is_some() || self.panel_release_ok {
+            return;
+        }
+        if self.panel_waits_for_ok_release() {
+            self.touched_at = ticks();
+            self.panel_release_ok = true;
             return;
         }
         let can_hold = match &self.screen {
@@ -1085,6 +1111,12 @@ impl App {
     }
 
     fn ok_up(&mut self) {
+        if std::mem::take(&mut self.panel_release_ok) {
+            if self.panel_waits_for_ok_release() {
+                self.key(Key::Ok);
+            }
+            return;
+        }
         if self.held_since.take().is_some() && !self.hold_fired {
             self.key(Key::Ok);
         }
@@ -1125,6 +1157,7 @@ impl App {
 
     fn relaunched(&mut self, parameters: Value) {
         self.touched_at = ticks();
+        self.panel_release_ok = false;
         if self.alone && side_apps::is_home_press(&parameters) {
             note!("relaunch {}: Home pressed over the screensaver, so it closes", parameters);
             return self.close_saver();
@@ -1192,6 +1225,7 @@ impl App {
         match event {
             SDL_WINDOWEVENT_FOCUS_LOST if self.alone => note!("focus lost: the screensaver stays until a key"),
             SDL_WINDOWEVENT_FOCUS_LOST => {
+                self.panel_release_ok = false;
                 self.restore_cursor();
                 self.close_saver();
                 self.hidden = true;
@@ -1592,6 +1626,7 @@ fn run() -> i32 {
         weather_asked_at: None,
         wallpaper_clock: wallpaper::HomeClock::default(),
         held_since: None,
+        panel_release_ok: false,
         touched_at: 0,
         last_pointer: None,
         cursor_hidden: false,

@@ -235,7 +235,7 @@ fn setting_in_reply(key: &str, text: &str) -> Result<String, String> {
 }
 
 fn screen_off_command() -> String {
-    luna_command(SCREEN_OFF, json!({}))
+    format!("(sleep 0.5 2>/dev/null || sleep 1; {}) </dev/null >/dev/null 2>&1 &", luna_command(SCREEN_OFF, json!({})))
 }
 
 fn copy_shared_file_command(name: &str, into_dir: &str) -> Option<String> {
@@ -734,7 +734,10 @@ mod tests {
 
     #[test]
     fn the_screen_goes_off_through_the_tvs_power_service() {
-        assert_eq!(screen_off_command(), "luna-send -n 1 'luna://com.webos.service.tvpower/power/turnOffScreen' '{}'");
+        assert_eq!(
+            screen_off_command(),
+            "(sleep 0.5 2>/dev/null || sleep 1; luna-send -n 1 'luna://com.webos.service.tvpower/power/turnOffScreen' '{}') </dev/null >/dev/null 2>&1 &"
+        );
     }
 
     #[test]

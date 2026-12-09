@@ -173,6 +173,7 @@ impl App {
             self.live.guide_opened(false, &self.settings, crate::clock::unix_now());
         }
         self.panel = None;
+        self.panel_release_ok = false;
         self.quit_at = None;
         self.open_side(to, parameters);
     }
@@ -183,6 +184,7 @@ impl App {
             self.live.guide_opened(false, &self.settings, crate::clock::unix_now());
         }
         self.panel = None;
+        self.panel_release_ok = false;
         self.quit_at = None;
         self.side = None;
         self.over_live_tv = false;
@@ -192,6 +194,7 @@ impl App {
     }
 
     pub(crate) fn close_side(&mut self) {
+        self.panel_release_ok = false;
         self.restore_cursor();
         if self.quit_at.is_some() {
             return;

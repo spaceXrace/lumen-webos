@@ -756,6 +756,38 @@ impl ControlCenter {
         self.scroll_selecting && self.menu.is_some()
     }
 
+    pub fn ok_on_release(&self) -> bool {
+        !self.closing
+            && self.kind == Kind::Controls
+            && self.menu.is_none()
+            && self.morph.is_none()
+            && !self.backlight_editing
+            && cell_at(self.grid, self.row, self.x).0 == Cell::ScreenOff
+    }
+
+    pub fn click_on_release(&mut self, d: &Draw, x: f32, y: f32, now: u32) -> bool {
+        self.click_on_release_at(x, y, now, d.look.focus_ms)
+    }
+
+    fn click_on_release_at(&mut self, x: f32, y: f32, now: u32, focus_ms: f32) -> bool {
+        if self.closing || self.kind != Kind::Controls {
+            return false;
+        }
+        self.settle(now);
+        if self.scroll_selecting || self.menu.is_some() || self.morph.is_some() {
+            return false;
+        }
+        if let Some(Hit::Cell(row, col, Cell::ScreenOff)) = self.hit_at(x, y) {
+            self.pointer = Some((x, y));
+            if cell_at(self.grid, self.row, self.x).0 != Cell::ScreenOff {
+                self.go_to(row, col);
+            }
+            self.lift_focused(now, focus_ms);
+            return true;
+        }
+        false
+    }
+
     fn hit_at(&self, x: f32, y: f32) -> Option<Hit> {
         if self.closing || self.morph.is_some() {
             return None;
@@ -2043,5 +2075,36 @@ mod tests {
 
         // Clicking outside the panel closes it
         assert_eq!(p.click_at(100.0, 100.0, 3500, 160.0), Outcome::Close);
+    }
+
+    #[test]
+    fn screen_off_waits_for_ok_or_pointer_release() {
+        let mut p = ControlCenter::quick(SoundConfig::default(), 0);
+        assert!(!p.ok_on_release());
+
+        // Navigate to Screen Off (row 2, col 2)
+        press(&mut p, &[Key::Down, Key::Down, Key::Right, Key::Right], 0);
+        assert_eq!(cell_at(p.grid, p.row, p.x).0, Cell::ScreenOff);
+        assert!(p.ok_on_release());
+
+        // Moving away to Restart no longer defers OK
+        press(&mut p, &[Key::Right], 0);
+        assert_eq!(cell_at(p.grid, p.row, p.x).0, Cell::Restart);
+        assert!(!p.ok_on_release());
+
+        // Pointer down on Screen Off focuses it and defers activation until release
+        let (left, top) = (DESIGN_W - p.corner.0 - CONTROLS_W, p.corner.1);
+        let (sx, sy, sw, sh) = cell_box(p.grid, Cell::ScreenOff);
+        assert!(p.click_on_release_at(left + sx + sw / 2.0, top + sy + sh / 2.0, 100, 160.0));
+        assert_eq!(cell_at(p.grid, p.row, p.x).0, Cell::ScreenOff);
+        assert!(p.ok_on_release());
+
+        // Pointer down on Restart does not defer
+        let (rx, ry, rw, rh) = cell_box(p.grid, Cell::Restart);
+        assert!(!p.click_on_release_at(left + rx + rw / 2.0, top + ry + rh / 2.0, 200, 160.0));
+
+        // Closing cancels release deferral
+        p.close(300, &Look::defaults());
+        assert!(!p.ok_on_release());
     }
 }
