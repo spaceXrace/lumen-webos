@@ -1,15 +1,15 @@
 {
   "id": "com.samrenfrew.lumen.native",
-  "version": "3.1.4",
+  "version": "3.1.5",
   "type": "native",
   "title": "Lumen Native",
   "appDescription": "Lumen, rewritten as a native app. The home screen so far.",
   "iconUri": "https://raw.githubusercontent.com/spaceXrace/lumen-webos/hbc-repo/stable/com.samrenfrew.lumen.native.png",
   "sourceUrl": "https://github.com/samrenfrew/lumen-webos",
   "rootRequired": true,
-  "ipkUrl": "https://github.com/spaceXrace/lumen-webos/releases/download/v3.1.4/com.samrenfrew.lumen.native_3.1.4_arm.ipk",
+  "ipkUrl": "https://github.com/spaceXrace/lumen-webos/releases/download/v3.1.5/com.samrenfrew.lumen.native_3.1.5_arm.ipk",
   "ipkHash": {
-    "sha256": "3b9fa7d4b2c427dbc2dd63c5911ba977d6f002fe95f0c1edf41df32f5cdc19da"
+    "sha256": "8ca776fbe86243422d87bba95cf33e58540c126a70bb621dd3b2152af189943a"
   },
-  "ipkSize": 1455744
+  "ipkSize": 1456608
 }
