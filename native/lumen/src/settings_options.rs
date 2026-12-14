@@ -431,8 +431,22 @@ fn tv_rows(r: &mut Rows, facts: &Facts) {
         "unfuck-mute",
         Group::Tv,
         "Unfuck Mute",
-        format!("{pre}Removes hold Volume Down to mute on 2025+ LG Magic Remotes and maps Mute to the AI button instead. Requires LG Input Hook."),
+        format!("{pre}Removes hold Volume Down to mute on 2025+ LG Magic Remotes (with Input Hook NoMute) and maps Mute to the AI button instead."),
         shown("unfuck-mute", on_off_flag(tv.is_some_and(|t| t.unfuck_mute))),
+    );
+    let nomute_val = if facts.busy == "inputhook-nomute" {
+        "Installing…".into()
+    } else if tv.is_some_and(|t| t.inputhook_nomute) {
+        "Installed".into()
+    } else {
+        "Install".into()
+    };
+    r.action(
+        "inputhook-nomute",
+        Group::Tv,
+        "Input Hook NoMute",
+        format!("{pre}Installs the patched LG Input Hook that lets you hold Volume Down smoothly without muting on 2025+ Magic Remotes. Removes stock LG Input Hook and keeps your keybinds. Unplug the TV for 30s afterwards to activate."),
+        shown("inputhook-nomute", nomute_val),
     );
     let lumen_home = tv.is_some_and(|t| LUMEN_IDS.contains(&t.home.as_str()));
     let native_why = tv.map_or("", TvState::native_why);

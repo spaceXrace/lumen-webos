@@ -409,6 +409,9 @@ impl App {
         self.ask_for_weather();
         self.read_open_apps();
         tvcontrols::read_backlight();
+        if cfg!(feature = "webos") {
+            root::auto_update_tv_scripts();
+        }
     }
 
     fn read_open_apps(&self) {

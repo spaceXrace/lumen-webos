@@ -134,6 +134,11 @@ pick_side_apps() {
     [ -f "$OVERLAY_OFF-quick-off" ] && QUICK=none
     [ -f "$OVERLAY_OFF-saver-off" ] && SAVER=none
   fi
+  if [ -f "$APPS/org.webosbrew.inputhook.nomute/appinfo.json" ]; then
+    KEYBINDS=/home/root/.config/lginputhook-nomute/keybinds.json
+  else
+    KEYBINDS=/home/root/.config/lginputhook/keybinds.json
+  fi
 }
 
 me_target() {
@@ -189,8 +194,9 @@ else:
     else:
         want.pop('362', None)
 if want != binds:
+    import os; os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path + '.tmp', 'w') as f: json.dump(want, f)
-    import os; os.rename(path + '.tmp', path)
+    os.rename(path + '.tmp', path)
 PY
 }
 # the app in front changed from $2 to $1: into Live TV, the binds for it and the guide started hidden; out of it, the other binds and the guide closed
@@ -237,6 +243,7 @@ elif lumen:
 else:
     want.pop('773', None)
 if want != binds:
+    os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path + '.tmp', 'w') as f: json.dump(want, f)
     os.rename(path + '.tmp', path)
 PY

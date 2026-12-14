@@ -591,6 +591,21 @@ pub fn install_tv_scripts(app_dir: &str, then: impl FnOnce(Result<bool, String>)
     run(install_tv_scripts_command(app_dir), 45000, move |out| then(out.map(|text| text.trim_end().ends_with("installed"))));
 }
 
+pub fn auto_update_tv_scripts() {
+    tv_status(NATIVE_DIR, |out| {
+        if let Ok(text) = out {
+            if text.lines().any(|l| l.trim() == "scripts=old") {
+                crate::note!("tv-scripts: outdated, updating automatically");
+                install_tv_scripts(NATIVE_DIR, |res| match res {
+                    Ok(true) => crate::note!("tv-scripts: updated automatically"),
+                    Ok(false) => crate::note!("tv-scripts: auto-update failed"),
+                    Err(why) => crate::note!("tv-scripts: auto-update error: {}", why),
+                });
+            }
+        }
+    });
+}
+
 pub fn home_setup(action: &str, then: impl FnOnce(Result<String, String>) + Send + 'static) {
     run(home_setup_command(action), 20000, then);
 }
@@ -613,6 +628,40 @@ pub fn install_side_app(id: &str, url: &str, sha256: &str, then: impl FnOnce(Res
 
 pub fn uninstall_side_app(id: &str, then: impl FnOnce(Result<bool, String>) + Send + 'static) {
     run(uninstall_side_app_command(id), 45000, move |out| then(out.map(|text| text.contains("gone"))));
+}
+
+const NOMUTE_ID: &str = "org.webosbrew.inputhook.nomute";
+const NOMUTE_URL: &str = "https://github.com/frankthecrank/lginputhook-nomute/releases/download/v1.2.1/org.webosbrew.inputhook.nomute_1.2.1_all.ipk";
+const NOMUTE_SHA256: &str = "61ec9d2fa78dae0234d0a66dde7e3b3ad8136d94309b46a25ada003ac59b1d0d";
+const STOCK_INPUTHOOK_ID: &str = "org.webosbrew.inputhook";
+
+fn install_inputhook_nomute_command() -> String {
+    let ipk = format!("/tmp/{NOMUTE_ID}.ipk");
+    let info = format!("{DEV_APPS}/{NOMUTE_ID}/appinfo.json");
+    let stock_dir = format!("{DEV_APPS}/{STOCK_INPUTHOOK_ID}");
+    let quoted = shell_quote(NOMUTE_URL);
+    [
+        format!("rm -f {ipk}"),
+        format!("curl -sfL -m 120 -o {ipk} {quoted}; c=$?; [ $c = 60 ] && {{ curl -sfLk -m 120 -o {ipk} {quoted}; c=$?; }}"),
+        format!("if [ $c != 0 ]; then echo \"Could not download Input Hook NoMute (curl $c)\"; rm -f {ipk}; exit 0; fi"),
+        format!("if [ \"$(sha256sum {ipk} | cut -d' ' -f1)\" != {NOMUTE_SHA256} ]; then echo \"Download did not match SHA-256\"; rm -f {ipk}; exit 0; fi"),
+        "mkdir -p /home/root/.config/lginputhook-nomute".to_string(),
+        "[ -f /home/root/.config/lginputhook/keybinds.json ] && [ ! -f /home/root/.config/lginputhook-nomute/keybinds.json ] && cp /home/root/.config/lginputhook/keybinds.json /home/root/.config/lginputhook-nomute/keybinds.json".to_string(),
+        format!("if [ -d {stock_dir} ]; then {} >/dev/null 2>&1; n=0; while [ $n -lt 20 ] && [ -d {stock_dir} ]; do sleep 1; n=$((n+1)); done; fi", luna_command("luna://com.webos.appInstallService/dev/remove", json!({"id": STOCK_INPUTHOOK_ID, "subscribe": false}))),
+        "rm -f /var/lib/webosbrew/init.d/inputhook /tmp/inputhook".to_string(),
+        format!(
+            "luna-send -w 90000 -i 'luna://com.webos.appInstallService/dev/install' {} >/dev/null 2>&1 & p=$!",
+            shell_quote(&json!({"id": "com.ares.defaultName", "ipkUrl": ipk, "subscribe": true}).to_string())
+        ),
+        format!("n=0; while [ $n -lt 90 ] && [ ! -f {info} ]; do sleep 1; n=$((n+1)); done"),
+        format!("sleep 2; kill $p 2>/dev/null; rm -f {ipk}"),
+        format!("if [ -f {info} ]; then {} >/dev/null 2>&1; [ -f {HOMEHOOK}/home-setup.sh ] && sh {HOMEHOOK}/home-setup.sh remote-binds >/dev/null 2>&1; [ -f {BOOT_HOOK} ] && {BOOT_HOOK} restart >/dev/null 2>&1; echo \"Installed — unplug TV for 30s to activate\"; else echo \"Could not install Input Hook NoMute\"; fi", luna_command("luna://com.webos.applicationManager/launch", json!({"id": NOMUTE_ID}))),
+    ]
+    .join("\n")
+}
+
+pub fn install_inputhook_nomute(then: impl FnOnce(Result<String, String>) + Send + 'static) {
+    run(Some(install_inputhook_nomute_command()), 150000, move |out| then(out.map(|text| text.trim().lines().last().unwrap_or("Could not install Input Hook NoMute").to_string())));
 }
 
 pub fn immich_request(base: &str, key: &str, path: &str, then: impl FnOnce(Result<String, String>) + Send + 'static) {

@@ -32,6 +32,7 @@ pub struct TvState {
     pub overlay_off: Vec<String>,
     pub bt_reconnect_suppress: bool,
     pub unfuck_mute: bool,
+    pub inputhook_nomute: bool,
 }
 
 pub const OVERLAY_FEATURES: [&str; 4] = ["guide", "quick", "saver", "dock"];
@@ -60,6 +61,7 @@ pub fn parse_tv_state(text: &str) -> TvState {
         overlay_off: OVERLAY_FEATURES.iter().filter(|f| field(&format!("overlay_{f}")) == "off").map(|f| f.to_string()).collect(),
         bt_reconnect_suppress: field("bt_reconnect_suppress") == "on",
         unfuck_mute: field("unfuck_mute") == "on",
+        inputhook_nomute: field("inputhook_nomute") == "on",
     }
 }
 
@@ -406,7 +408,7 @@ fn job_toast(id: &str, out: Result<String, String>) -> Option<(String, bool)> {
                 return Some((clean_notice(last), true));
             }
             match id {
-                "tv-scripts" | "tv-restart" | "side-overlay" | "side-update" if !last.is_empty() => Some((clean_notice(last), false)),
+                "tv-scripts" | "tv-restart" | "side-overlay" | "side-update" | "inputhook-nomute" if !last.is_empty() => Some((clean_notice(last), false)),
                 "tv-power-on" | "privacy-updates" => Some(("Restart the TV to apply".into(), false)),
                 "retire-web" => Some((if lower.contains("next restart") { "Old Lumen will be removed on restart" } else { "Old Lumen removed" }.into(), false)),
                 _ => None,

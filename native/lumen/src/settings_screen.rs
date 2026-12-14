@@ -736,7 +736,7 @@ impl SettingsScreen {
                     acts.insert(at, Activate::Push(Page::Wallpaper, 0));
                 }
                 if group == Group::Tv {
-                    let at = list.iter().position(|o| o.id == "unfuck-mute").map_or(0, |i| i + 1);
+                    let at = list.iter().position(|o| o.id == "inputhook-nomute").or_else(|| list.iter().position(|o| o.id == "unfuck-mute")).map_or(0, |i| i + 1);
                     rows.insert(at, Row { label: "App buttons".into(), value: Some(opts::remote_binds_summary(&self.config)), chevron: true, ticked: None });
                     descriptions.insert(at, "Remap the dedicated app buttons on your remote (Netflix, Prime Video, Disney+, Rakuten TV, LG Channels, Alexa) to any HDMI input or installed app, or disable them. Requires LG Input Hook.".into());
                     acts.insert(at, Activate::Push(Page::RemoteButtons, 0));
@@ -1002,6 +1002,14 @@ impl SettingsScreen {
             "bt-reconnect-suppress" => "btReconnectSuppressOn",
             "unfuck-mute" if s.unfuck_mute => "unfuckMuteOff",
             "unfuck-mute" => "unfuckMuteOn",
+            "inputhook-nomute" if s.inputhook_nomute => {
+                tv::run_job(live, id, dir, |done| root::home_setup("remoteBinds", move |r| done(r.map(|_| "Input Hook NoMute is installed".to_string()))));
+                return Outcome::Stay;
+            }
+            "inputhook-nomute" => {
+                tv::run_job(live, id, dir, |done| root::install_inputhook_nomute(done));
+                return Outcome::Stay;
+            }
             "tv-home" if lumen(&s.home) => "nativeOff",
             "tv-power-on" if lumen(&s.power_on) => "powerOnOff",
             "tv-home" => "nativeOn",

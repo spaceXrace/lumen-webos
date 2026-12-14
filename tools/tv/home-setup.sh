@@ -67,8 +67,9 @@ SAVER_COPY="$HH/saver-app"           # the side app with LG's screensaver id, mo
 SAVER_FLAG="$HH/saver-mount"         # there while the screensaver mount is on; the guard mounts again at each boot
 BT_RECONNECT_FLAG="$HH/no-bt-reconnect"   # suppresses webOS's "connect to previously connected Bluetooth device again?" prompt
 BT_AUDIO_DB="${BT_AUDIO_DB:-/var/lib/bluetooth-audio/paired_audio_device_list.json}"
-KEYBINDS="${KEYBINDS:-/home/root/.config/lginputhook/keybinds.json}"
-UNFUCK_MUTE_FLAG="$HH/unfuck-mute"        # disables hold-Vol-Down mute (113) and maps Mute toggle to AI button (428)
+KEYBINDS="${KEYBINDS:-}"
+NOMUTE_APP=org.webosbrew.inputhook.nomute
+UNFUCK_MUTE_FLAG="$HH/unfuck-mute"        # disables hold-Vol-Down mute (via Input Hook NoMute) and maps Mute toggle to AI button (428)
 REMOTE_BINDS="$HH/remote-binds.json"      # Lumen's remapped remote app buttons (uinput_code -> appId or "disable")
 MUTE_SCRIPT="$HH/mute.sh"
 BLOCK_SCHEMA=/etc/palm/schemas/sam/applicationManager.blockSystemApp.schema
@@ -162,6 +163,7 @@ do_state () {
   for f in $OVERLAY_FEATURES; do if [ -f "$HH/overlay-$f-off" ]; then echo "overlay_$f=off"; else echo "overlay_$f=on"; fi; done
   if [ -f "$BT_RECONNECT_FLAG" ]; then echo bt_reconnect_suppress=on; else echo bt_reconnect_suppress=off; fi
   if [ -f "$UNFUCK_MUTE_FLAG" ]; then echo unfuck_mute=on; else echo unfuck_mute=off; fi
+  if installed "$NOMUTE_APP"; then echo inputhook_nomute=on; else echo inputhook_nomute=off; fi
 }
 
 lghome_pids () {   # LG's own Home: the Flutter runner given its id (webOS 25), or its own program on older firmware
@@ -555,12 +557,18 @@ bt_reconnect_suppress () {
 }
 
 sync_remote_binds () {
-  mkdir -p "$(dirname "$KEYBINDS")" 2>/dev/null
+  nomute=0; installed "$NOMUTE_APP" && nomute=1
+  kb="$KEYBINDS"
+  if [ -z "$kb" ]; then
+    if [ "$nomute" = 1 ]; then kb=/home/root/.config/lginputhook-nomute/keybinds.json
+    else kb=/home/root/.config/lginputhook/keybinds.json; fi
+  fi
+  mkdir -p "$(dirname "$kb")" 2>/dev/null
   unfuck=0; [ -f "$UNFUCK_MUTE_FLAG" ] && unfuck=1
   if command -v python3 >/dev/null 2>&1; then
-    python3 - "$KEYBINDS" "$REMOTE_BINDS" "$unfuck" "$MUTE_SCRIPT" <<'PY' 2>>"$LOG"
+    python3 - "$kb" "$REMOTE_BINDS" "$unfuck" "$MUTE_SCRIPT" "$nomute" <<'PY' 2>>"$LOG"
 import json, os, re, sys
-kb_path, rb_path, unfuck, mute_sh = sys.argv[1], sys.argv[2], sys.argv[3] == '1', sys.argv[4]
+kb_path, rb_path, unfuck, mute_sh, nomute = sys.argv[1], sys.argv[2], sys.argv[3] == '1', sys.argv[4], sys.argv[5] == '1'
 APP_KEYS = ('1037', '1038', '1042', '1044', '1043', '1086')
 try:
     with open(kb_path) as f: binds = json.load(f)
@@ -569,15 +577,21 @@ except Exception:
     binds = {}
 want = dict(binds)
 if unfuck:
-    want['113'] = {'action': 'disable'}
-    want['114'] = {'action': 'exec', 'command': "luna-send -n 1 luna://com.webos.audio/volumeDown '{}'"}
-    want['428'] = {'action': 'exec', 'command': 'sh ' + mute_sh}
+    if want.get('113') in ({'action': 'disable'}, {'action': 'ignore'}):
+        want.pop('113', None)
+    if nomute:
+        want['114'] = {'action': 'tap', 'states': [2]}
+        want['428'] = {'action': 'replace', 'keycode': 113, 'asTap': True}
+    else:
+        if isinstance(want.get('114'), dict) and ('com.webos.audio/volumeDown' in str(want['114'].get('command', '')) or want['114'].get('action') == 'tap'):
+            want.pop('114', None)
+        want['428'] = {'action': 'exec', 'command': 'sh ' + mute_sh}
 else:
     if want.get('113') in ({'action': 'disable'}, {'action': 'ignore'}):
         want.pop('113', None)
-    if isinstance(want.get('114'), dict) and 'com.webos.audio/volumeDown' in str(want['114'].get('command', '')):
+    if isinstance(want.get('114'), dict) and ('com.webos.audio/volumeDown' in str(want['114'].get('command', '')) or want['114'].get('action') == 'tap'):
         want.pop('114', None)
-    if isinstance(want.get('428'), dict) and mute_sh in str(want['428'].get('command', '')):
+    if isinstance(want.get('428'), dict) and (mute_sh in str(want['428'].get('command', '')) or (want['428'].get('action') == 'replace' and want['428'].get('keycode') == 113)):
         want.pop('428', None)
 try:
     with open(rb_path) as f: app_binds = json.load(f)
@@ -587,7 +601,7 @@ except Exception:
 for k in APP_KEYS:
     t = app_binds.get(k)
     if t == 'disable':
-        want[k] = {'action': 'disable'}
+        want[k] = {'action': 'ignore'}
     elif isinstance(t, str) and re.match(r'^[A-Za-z0-9._-]+$', t) and t != 'default':
         want[k] = {'action': 'launch', 'id': t}
     else:
@@ -601,26 +615,31 @@ PY
   elif command -v node >/dev/null 2>&1; then
     node -e '
       var fs = require("fs");
-      var kbPath = process.argv[1], rbPath = process.argv[2], unfuck = process.argv[3] === "1", muteSh = process.argv[4];
+      var kbPath = process.argv[1], rbPath = process.argv[2], unfuck = process.argv[3] === "1", muteSh = process.argv[4], nomute = process.argv[5] === "1";
       var APP_KEYS = ["1037", "1038", "1042", "1044", "1043", "1086"];
       var binds = {};
       try { var parsed = JSON.parse(fs.readFileSync(kbPath, "utf8")); if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) binds = parsed; } catch (e) {}
       var want = Object.assign({}, binds);
       if (unfuck) {
-        want["113"] = { action: "disable" };
-        want["114"] = { action: "exec", command: "luna-send -n 1 luna://com.webos.audio/volumeDown '{}'" };
-        want["428"] = { action: "exec", command: "sh " + muteSh };
+        if (want["113"] && (want["113"].action === "disable" || want["113"].action === "ignore") && Object.keys(want["113"]).length === 1) delete want["113"];
+        if (nomute) {
+          want["114"] = { action: "tap", states: [2] };
+          want["428"] = { action: "replace", keycode: 113, asTap: true };
+        } else {
+          if (want["114"] && (String(want["114"].command || "").indexOf("com.webos.audio/volumeDown") !== -1 || want["114"].action === "tap")) delete want["114"];
+          want["428"] = { action: "exec", command: "sh " + muteSh };
+        }
       } else {
         if (want["113"] && (want["113"].action === "disable" || want["113"].action === "ignore") && Object.keys(want["113"]).length === 1) delete want["113"];
-        if (want["114"] && String(want["114"].command || "").indexOf("com.webos.audio/volumeDown") !== -1) delete want["114"];
-        if (want["428"] && String(want["428"].command || "").indexOf(muteSh) !== -1) delete want["428"];
+        if (want["114"] && (String(want["114"].command || "").indexOf("com.webos.audio/volumeDown") !== -1 || want["114"].action === "tap")) delete want["114"];
+        if (want["428"] && (String(want["428"].command || "").indexOf(muteSh) !== -1 || (want["428"].action === "replace" && want["428"].keycode === 113))) delete want["428"];
       }
       var appBinds = {};
       try { var rp = JSON.parse(fs.readFileSync(rbPath, "utf8")); if (rp && typeof rp === "object" && !Array.isArray(rp)) appBinds = rp; } catch (e) {}
       APP_KEYS.forEach(function(k) {
         var t = appBinds[k];
         if (t === "disable") {
-          want[k] = { action: "disable" };
+          want[k] = { action: "ignore" };
         } else if (typeof t === "string" && /^[A-Za-z0-9._-]+$/.test(t) && t !== "default") {
           want[k] = { action: "launch", id: t };
         } else {
@@ -631,7 +650,7 @@ PY
         fs.writeFileSync(kbPath + ".tmp", JSON.stringify(want, null, 2) + "\n");
         fs.renameSync(kbPath + ".tmp", kbPath);
       }
-    ' "$KEYBINDS" "$REMOTE_BINDS" "$unfuck" "$MUTE_SCRIPT" 2>>"$LOG"
+    ' "$kb" "$REMOTE_BINDS" "$unfuck" "$MUTE_SCRIPT" "$nomute" 2>>"$LOG"
   else
     say "remote-binds: failed (no python3 or node)"
     return 1
