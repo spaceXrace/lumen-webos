@@ -41,7 +41,7 @@ for i in range(0, len(apps), 3):
     manifest = {
         'id': app_id, 'version': info['version'], 'type': info.get('type', 'web'), 'title': info['title'],
         'appDescription': info.get('appDescription', ''), 'iconUri': f'{base}/{app_id}.png',
-        'sourceUrl': 'https://github.com/samrenfrew/lumen-webos', 'rootRequired': True,
+        'sourceUrl': 'https://github.com/spaceXrace/lumen-webos', 'rootRequired': True,
         'ipkUrl': ipk_url, 'ipkHash': {'sha256': hashlib.sha256(open(ipk, 'rb').read()).hexdigest()}, 'ipkSize': os.path.getsize(ipk),
     }
     packages.append(entry(manifest, f'{app_id}.manifest.json'))

@@ -1,11 +1,11 @@
 {
   "id": "com.samrenfrew.lumen.native.overlay",
   "version": "3.2.0",
-  "vendor": "samrenfrew",
+  "vendor": "spaceXrace",
   "type": "native",
   "main": "lumen-overlay",
   "title": "Lumen Overlay",
-  "appDescription": "The Guide, Quick Settings and the screensaver over the app you are watching, from Lumen Native.",
+  "appDescription": "Overlay companion for Lumen Native: Live TV Guide, Quick Settings, Screensaver, and Dock (spaceXrace fork).",
   "icon": "icon.png",
   "largeIcon": "largeIcon.png",
   "iconColor": "#050505",
