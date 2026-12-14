@@ -4,8 +4,7 @@
 #  - The version comes from native/lumen/appinfo.json; if that tag exists, the patch number goes up to the next free one. Both apps
 #    share it, since they are one program.
 #  - It is published as a GitHub release (tag v<version>) and to the Homebrew Channel's stable repository on the hbc-repo branch.
-#  - The web Lumen is frozen at 2.2.1 (app/). Its Lumen, Guide and Quick Settings stay listed in the Channel, pointing at the v2.2.1
-#    release. Its screensaver side app (com.samrenfrew.lumen.saver) is retired and drops out of the listing.
+#  - The old web Lumen (2.2.1, app/) is no longer listed in this fork's Homebrew Channel catalogue.
 #  - Branch pushes run nothing: dev builds go to the TV over SSH (npm run deploy:native). GitHub paused this fork's workflows on
 #    2026-11-08 for its Actions usage, most of it branch builds nobody downloaded.
 name: release
@@ -96,6 +95,6 @@ jobs:
           done
           git config user.name github-actions; git config user.email github-actions@users.noreply.github.com
           git fetch origin hbc-repo && git worktree add hbc origin/hbc-repo
-          cp -r hbc/stable old-stable && rm -rf hbc/stable
-          python3 tools/gen_hbc_repo.py --keep old-stable com.samrenfrew.lumen,com.samrenfrew.lumen.guide,com.samrenfrew.lumen.quick "$BASE" hbc/stable "$@"
+          rm -rf hbc/stable
+          python3 tools/gen_hbc_repo.py "$BASE" hbc/stable "$@"
           cd hbc && git add -A && git commit -qm "stable: v$VERSION ${GITHUB_SHA:0:7}" && git push origin HEAD:hbc-repo

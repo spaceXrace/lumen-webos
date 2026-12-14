@@ -6,6 +6,7 @@ This repository is a personal fork of [samrenfrew/lumen-webos](https://github.co
 
 ### What this fork adds
 
+- **Remote pointer support.** Use the LG Magic Remote pointer and scroll wheel across the custom UI (Home, Dock, folders, hold menus, Control Center / Quick Settings, Settings, and Guide), including direct backlight scrubbing and scroll-to-select menus.
 - **Improved Quick Settings / Control Center Sound menu.** Replaces the old sound mode picker with an audio output switcher (TV speakers, external outputs, and paired Bluetooth speakers or headphones).
 - **Settings > Control Center.** Choose which audio outputs and optional TV sound modes appear in Control Center and Quick Settings.
 - **Bluetooth reconnect banner suppression.** Option in Settings > System to suppress LG's reconnect prompt for Bluetooth audio devices.
@@ -109,7 +110,7 @@ Lumen Native has a new app id, `com.samrenfrew.lumen.native`, so it installs bes
 
 The web Lumen is frozen at version 2.2.1. It stays downloadable, but it gets no more fixes. Use it if Lumen Native does not start on your TV, or if you need something it left out.
 
-The Homebrew Channel still lists it as "Lumen (old web version)", with its Guide and Quick Settings. Or:
+The old web versions are no longer listed in this fork's Homebrew Channel catalogue. If you need them:
 
 1. Download `com.samrenfrew.lumen_2.2.1_all.ipk` from the [v2.2.1 release](https://github.com/samrenfrew/lumen-webos/releases/tag/v2.2.1), and the Guide and Quick Settings `.ipk` files if you want them. Leave out the screensaver one: its memory use made the TV restart.
 2. Install them with [Dev Manager](https://github.com/webosbrew/dev-manager-desktop/releases) or `ares-install`.
