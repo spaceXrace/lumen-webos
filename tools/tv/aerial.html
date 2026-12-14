@@ -36,17 +36,15 @@
     width: 100%;
     height: calc(100% - 1px);
     object-fit: cover;
-    opacity: 0;
-    transition: opacity 2.4s ease;
+    z-index: 0;
     background: #000;
   }
-  #video.on { opacity: 1; }
-  #video.fading { opacity: 0; transition-duration: 3.2s; }
 
   /* Subtle dim veil + bottom gradient for calm OLED viewing */
   #scrim {
     position: absolute;
     inset: 0;
+    z-index: 1;
     pointer-events: none;
     background:
       linear-gradient(to bottom,
@@ -54,17 +52,27 @@
         rgba(0, 0, 0, 0.16) 52%,
         rgba(0, 0, 0, 0.44) 82%,
         rgba(0, 0, 0, 0.62) 100%);
-    opacity: 0;
-    transition: opacity 2.0s ease;
   }
-  #scrim.on { opacity: 1; }
 
-  /* Bottom-left dim bold clock + date, gently drifting for OLED protection */
+  /* Solid black curtain above the video punch-through layer while loading/switching clips */
+  #cover {
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    background: #000;
+    opacity: 1;
+    pointer-events: none;
+    transition: opacity 2.4s ease;
+  }
+  #cover.clear { opacity: 0; }
+  #cover.fading { opacity: 1; transition-duration: 3.0s; }
+
+  /* Bottom-left opaque Roboto clock + date, gently drifting for OLED protection */
   #hud {
     position: absolute;
     left: 112px;
     bottom: 84px;
-    z-index: 2;
+    z-index: 3;
     color: #fff;
     opacity: 0;
     transition: opacity 1.8s ease, transform 4s ease-in-out;
@@ -141,6 +149,7 @@
 <body>
 <video id="video" muted autoplay playsinline></video>
 <div id="scrim"></div>
+<div id="cover"></div>
 <div id="hud">
   <div id="nosignal-badge"><span id="nosignal-dot"></span><span id="nosignal-text">No HDMI signal</span></div>
   <div id="time-row"><span id="time"></span><span id="period"></span></div>
@@ -149,7 +158,7 @@
 <script>
 (function () {
   var video = document.getElementById("video");
-  var scrim = document.getElementById("scrim");
+  var cover = document.getElementById("cover");
   var hud = document.getElementById("hud");
   var timeEl = document.getElementById("time");
   var periodEl = document.getElementById("period");
@@ -354,7 +363,7 @@
     fadingOut = false;
     stallCount = 0;
     lastTime = -1;
-    video.classList.remove("on", "fading");
+    cover.classList.remove("clear", "fading");
     video.src = url;
     try { video.load(); } catch (e) {}
     var p = video.play();
@@ -365,17 +374,17 @@
 
   video.addEventListener("playing", function () {
     if (closing) return;
-    video.classList.remove("fading");
-    video.classList.add("on");
-    scrim.classList.add("on");
+    cover.classList.remove("fading");
+    cover.classList.add("clear");
   });
 
   video.addEventListener("timeupdate", function () {
     if (closing || fadingOut) return;
     if (video.duration && isFinite(video.duration) && video.duration > 10) {
-      if (video.duration - video.currentTime <= 3.4) {
+      if (video.duration - video.currentTime <= 3.2) {
         fadingOut = true;
-        video.classList.add("fading");
+        cover.classList.remove("clear");
+        cover.classList.add("fading");
       }
     }
   });
@@ -385,7 +394,10 @@
   });
 
   video.addEventListener("error", function () {
-    if (!closing) setTimeout(playNext, 1500);
+    if (!closing) {
+      cover.classList.remove("clear", "fading");
+      setTimeout(playNext, 1500);
+    }
   });
 
   setInterval(function () {
@@ -393,7 +405,10 @@
     var ct = video.currentTime || 0;
     if (ct === lastTime) {
       stallCount++;
-      if (stallCount >= 18) {
+      if (stallCount === 6) {
+        cover.classList.remove("clear", "fading");
+      }
+      if (stallCount >= 12) {
         stallCount = 0;
         playNext();
       }
@@ -430,7 +445,14 @@
       closeNow();
       return;
     }
-    if (e && e.detail) applyNoSignal(e.detail);
+    if (e && e.detail && e.detail.nosignal !== undefined) {
+      applyNoSignal(e.detail);
+    }
+    luna("luna://com.webos.service.screenmanager/setScreenSaverMode", { appId: myAppId(), mode: "manual" });
+    if (!clockOnly && video.paused) {
+      var p = video.play();
+      if (p && typeof p.catch === "function") p.catch(function () {});
+    }
   });
 
   function checkDecoderAndStart() {
