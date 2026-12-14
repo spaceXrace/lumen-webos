@@ -89,12 +89,12 @@
     margin-bottom: 22px;
     padding: 11px 22px;
     border-radius: 999px;
-    background: rgba(14, 16, 22, 0.72);
+    background: rgba(0, 0, 0, 0.30);
     border: 1px solid rgba(255, 255, 255, 0.22);
-    font-family: "RobotoMedium", "Roboto", -apple-system, sans-serif;
+    font-family: "RobotoRegular", "Roboto", -apple-system, sans-serif;
     font-size: 24px;
-    font-weight: 500;
-    letter-spacing: -0.01em;
+    font-weight: 400;
+    letter-spacing: -0.005em;
     color: #ffffff;
     width: fit-content;
     text-shadow: 0 2px 12px rgba(0, 0, 0, 0.5);
@@ -185,6 +185,7 @@
   var lastTime = -1;
   var clockOnly = false;
   var noSignalMode = false;
+  var returnHdmi = "";
   var driftStep = 0;
   var startedAt = Date.now();
   var wasVisible = !document.hidden;
@@ -258,6 +259,9 @@
   function applyNoSignal(params) {
     var on = params.nosignal === true || params.nosignal === "1" || params.nosignal === "true";
     noSignalMode = on;
+    if (params.hdmi && String(params.hdmi).indexOf("com.webos.app.hdmi") === 0) {
+      returnHdmi = String(params.hdmi);
+    }
     if (on) {
       var label = (params.input && String(params.input).trim()) ? String(params.input).trim() : "";
       noSigText.textContent = label ? (label + " · No signal") : "No signal";
@@ -429,6 +433,13 @@
     if (closing) return;
     closing = true;
     try { video.pause(); video.removeAttribute("src"); video.load(); } catch (e) {}
+    if (noSignalMode && returnHdmi && myAppId() === "com.samrenfrew.lumen.nosignal") {
+      luna("luna://com.webos.applicationManager/launch", { id: returnHdmi }, function () {
+        try { window.close(); } catch (e) {}
+      });
+      setTimeout(function () { try { window.close(); } catch (e) {} }, 400);
+      return;
+    }
     try { window.close(); } catch (e) {}
   }
 

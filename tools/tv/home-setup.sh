@@ -71,6 +71,7 @@ NOSIGNAL_FLAG="$HH/aerial-nosignal"  # there while Aerial No HDMI Signal replace
 LGVIDEOADS=com.webos.app.videoads
 LGVIDEOADS_DIR="${LGVIDEOADS_DIR:-/usr/palm/applications/$LGVIDEOADS}"
 AERIAL_VIDEOCOPY="$HH/aerial-videoads"
+NOSIGNAL_APP=com.samrenfrew.lumen.nosignal
 BT_RECONNECT_FLAG="$HH/no-bt-reconnect"   # suppresses webOS's "connect to previously connected Bluetooth device again?" prompt
 BT_AUDIO_DB="${BT_AUDIO_DB:-/var/lib/bluetooth-audio/paired_audio_device_list.json}"
 KEYBINDS="${KEYBINDS:-}"
@@ -486,10 +487,21 @@ aerial_off () {
   say "Aerial screensaver disabled"
 }
 
+aerial_nosignal_install () {
+  [ -f "$HH/nosignal.ipk" ] || return 1
+  if ! installed "$NOSIGNAL_APP"; then
+    $LUNA -w 60000 -i 'luna://com.webos.appInstallService/dev/install' "{\"id\":\"com.ares.defaultName\",\"ipkUrl\":\"$HH/nosignal.ipk\",\"subscribe\":true}" >/dev/null 2>&1 & p=$!
+    n=0; while [ $n -lt 45 ] && ! installed "$NOSIGNAL_APP"; do sleep 1; n=$((n+1)); done
+    sleep 1; kill $p 2>/dev/null
+  fi
+  installed "$NOSIGNAL_APP"
+}
+
 aerial_nosignal () {
   case "$1" in
     on)
-      if ! aerial_mounted; then aerial_on || return 1; fi
+      aerial_nosignal_install || { say "aerial-nosignal: could not install No Signal player"; return 1; }
+      aerial_sync_config
       touch "$NOSIGNAL_FLAG"; sync
       say "Aerial No HDMI Signal enabled"
       ;;
@@ -502,7 +514,7 @@ aerial_nosignal () {
 }
 
 aerial_sync_config () {
-  for d in "$AERIAL_COPY" "$AERIAL_VIDEOCOPY"; do
+  for d in "$AERIAL_COPY" "$AERIAL_VIDEOCOPY" "$APPS/$NOSIGNAL_APP"; do
     [ -d "$d" ] || continue
     [ -f "$HH/aerial.html" ] && cp -f "$HH/aerial.html" "$d/aerial.html" && chmod 644 "$d/aerial.html"
     [ -f "$HH/aerial-videos.json" ] && cp -f "$HH/aerial-videos.json" "$d/aerial-videos.json" && chmod 644 "$d/aerial-videos.json"
@@ -591,13 +603,18 @@ do_guard () {
     rm -f "$OVERRIDE" "$OVR_SUM" "$STOCK_SUM"; sync
     log "guard: LG's $STOCK changed (firmware update?): power-on copy removed; run power-on on again"
   fi
-  if [ -f "$AERIAL_FLAG" ] || [ -f "$NOSIGNAL_FLAG" ]; then
+  if [ -f "$NOSIGNAL_FLAG" ] && ! installed "$NOSIGNAL_APP"; then
+    aerial_nosignal_install >/dev/null 2>&1 || log "guard: could not install No Signal player"
+  fi
+  if [ -f "$AERIAL_FLAG" ]; then
     if ! aerial_mounted; then
       i=0; while [ $i -lt 60 ] && [ -z "$(sam_type "$LGSAVER")" ]; do sleep 2; i=$((i + 1)); done
       aerial_on >/dev/null || log "guard: Aerial screensaver mount could not be put back"
     else
       aerial_sync_config
     fi
+  elif [ -f "$NOSIGNAL_FLAG" ]; then
+    aerial_sync_config
   fi
   if [ -f "$BT_RECONNECT_FLAG" ]; then clear_bt_last_soundout; fi
   if [ -f "$UNFUCK_MUTE_FLAG" ] || [ -f "$REMOTE_BINDS" ]; then sync_remote_binds >/dev/null 2>&1; fi

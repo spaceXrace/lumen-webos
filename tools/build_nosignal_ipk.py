@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+"""Builds a minimal webOS .ipk for com.samrenfrew.lumen.nosignal (a hidden card web app
+that plays Aerial flyovers when an HDMI input has no signal, avoiding HDMI's refusal of
+screenSaver windows and hardware video plane conflicts)."""
+import io, json, os, sys, tarfile
+
+APP_ID = "com.samrenfrew.lumen.nosignal"
+VERSION = "1.0.0"
+
+def ar_entry(name: str, data: bytes) -> bytes:
+    header = f"{name:<16}{0:<12}{0:<6}{0:<6}{100644:<8}{len(data):<10}`\n".encode("ascii")
+    pad = b"\n" if len(data) % 2 else b""
+    return header + data + pad
+
+def make_tar_gz(files: list[tuple[str, bytes, int]]) -> bytes:
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+        for path, data, mode in files:
+            info = tarfile.TarInfo(name=path)
+            info.size = len(data)
+            info.mode = mode
+            info.mtime = 0
+            tf.addfile(info, io.BytesIO(data))
+    return buf.getvalue()
+
+def main() -> None:
+    if len(sys.argv) != 3:
+        sys.exit("usage: build_nosignal_ipk.py <tools/tv-dir> <out.ipk>")
+    tv_dir, out_ipk = sys.argv[1], sys.argv[2]
+    app_root = f"usr/palm/applications/{APP_ID}"
+    appinfo = json.dumps({
+        "id": APP_ID,
+        "version": VERSION,
+        "vendor": "Lumen",
+        "type": "web",
+        "main": "aerial.html",
+        "title": "No Signal",
+        "icon": "",
+        "bgColor": "#000000",
+        "resolution": "1920x1080",
+        "visible": False,
+        "noSplashOnLaunch": True,
+        "spinnerOnLaunch": False,
+        "disableBackHistoryAPI": True,
+        "requiredPermissions": ["all"],
+    }, indent=2).encode("utf-8")
+
+    data_files = [
+        (f"{app_root}/appinfo.json", appinfo, 0o644),
+        (f"{app_root}/aerial.html", open(os.path.join(tv_dir, "aerial.html"), "rb").read(), 0o644),
+        (f"{app_root}/aerial-videos.json", open(os.path.join(tv_dir, "aerial-videos.json"), "rb").read(), 0o644),
+        (f"{app_root}/fonts/Roboto-Medium.ttf", open(os.path.join(tv_dir, "Roboto-Medium.ttf"), "rb").read(), 0o644),
+        (f"{app_root}/fonts/Roboto-Regular.ttf", open(os.path.join(tv_dir, "Roboto-Regular.ttf"), "rb").read(), 0o644),
+    ]
+    data_tgz = make_tar_gz(data_files)
+    control_text = (
+        f"Package: {APP_ID}\n"
+        f"Version: {VERSION}\n"
+        "Section: misc\n"
+        "Priority: optional\n"
+        "Architecture: all\n"
+        "Maintainer: Lumen\n"
+        "Description: Aerial No HDMI Signal player for Lumen\n"
+    ).encode("utf-8")
+    control_tgz = make_tar_gz([("./control", control_text, 0o644)])
+    debian_binary = b"2.0\n"
+
+    ipk = b"!<arch>\n" + ar_entry("debian-binary", debian_binary) + ar_entry("control.tar.gz", control_tgz) + ar_entry("data.tar.gz", data_tgz)
+    os.makedirs(os.path.dirname(os.path.abspath(out_ipk)), exist_ok=True)
+    with open(out_ipk, "wb") as f:
+        f.write(ipk)
+
+if __name__ == "__main__":
+    main()

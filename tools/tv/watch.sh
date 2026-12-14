@@ -79,6 +79,9 @@ SAVER_COPY=/var/lib/homehook/saver-app
 AERIAL_COPY=/var/lib/homehook/aerial-app
 AERIAL_FLAG=/var/lib/homehook/aerial-saver
 NOSIGNAL_FLAG=/var/lib/homehook/aerial-nosignal
+NOSIGNAL_APP=com.samrenfrew.lumen.nosignal
+nosig_hdmi=""              # HDMI appId that triggered No-Signal player
+nosig_last_conn=""         # last connected state (0/1) while No-Signal player is up
 SAVER_BL=/tmp/lumen-saver-backlight   # the backlight before Lumen Screensaver lowered it, kept until it is put back
 LUMEN_CONFIG=/var/lib/homehook/lumen-config.json
 IMMICH_CONFIG=/var/lib/homehook/immich.json
@@ -573,15 +576,15 @@ while true; do
   # video wallpaper on and the launcher in front: no screensaver, LG's is ended as soon as it starts
   vid=0
   if [ -f "$VIDEO_FLAG" ] && [ -n "$front" ]; then vid=1; fi
-  # Aerial screensaver & No HDMI Signal: natively mounted over LG's screensaver, so webOS runs it on its own timer with no hand-over
-  if aerial_mounted; then
+  # Aerial screensaver & No HDMI Signal
+  if aerial_mounted || [ -f "$NOSIGNAL_FLAG" ]; then
     aerial_sync
-    if [ "$pwstate" = "Screen Saver" ] || [ "$nosig_up" = 1 ]; then
+    if [ "$pwstate" = "Screen Saver" ] || [ "$app" = "$NOSIGNAL_APP" ]; then
       if [ "$aerial_dim" != 1 ]; then aerial_dim=1; ns_dim; fi
     else
       if [ "$aerial_dim" = 1 ]; then aerial_dim=0; [ -f "$SAVER_BL" ] && ns_restore; fi
     fi
-    if [ -f "$NOSIGNAL_FLAG" ] && [ "$pwstate" = Active ]; then
+    if [ -f "$NOSIGNAL_FLAG" ] && [ -f "$APPS/$NOSIGNAL_APP/appinfo.json" ] && [ "$pwstate" = Active ]; then
       case "$app" in
         com.webos.app.hdmi*)
           inp_info=$(luna-send -n 1 luna://com.webos.service.eim/getAllInputStatus '{}' </dev/null 2>/dev/null)
@@ -611,33 +614,56 @@ try:
 except Exception:
     has_video = connected
 active = connected and has_video
-print(('1' if active else '0') + '|' + label)
+print(('1' if active else '0') + '|' + ('1' if connected else '0') + '|' + label)
 PY
 )
-          conn=${sig%%|*}
-          lbl=${sig#*|}
-          if [ "$conn" = 0 ]; then
+          active=${sig%%|*}
+          rest=${sig#*|}
+          raw_conn=${rest%%|*}
+          lbl=${rest#*|}
+          if [ "$active" = 0 ]; then
             nosig_ticks=$((nosig_ticks + 1))
-            if [ "$nosig_ticks" -eq 3 ] && [ "$nosig_up" = 0 ]; then
-              nosig_up=1
+            if [ "$nosig_ticks" -eq 3 ]; then
+              nosig_hdmi=$app
+              nosig_last_conn=$raw_conn
+              nosig_ticks=0
               lbl_safe=$(printf '%s' "$lbl" | tr -cd 'A-Za-z0-9 ._+-')
-              luna-send -n 1 luna://com.webos.applicationManager/launch "{\"id\":\"$LGSAVER\",\"params\":{\"nosignal\":true,\"input\":\"$lbl_safe\"}}" </dev/null >/dev/null 2>&1
+              luna-send -n 1 luna://com.webos.applicationManager/launch "{\"id\":\"$NOSIGNAL_APP\",\"params\":{\"nosignal\":true,\"input\":\"$lbl_safe\",\"hdmi\":\"$app\"}}" </dev/null >/dev/null 2>&1
               echo "$(date +%T) aerial: no HDMI signal on $app ($lbl_safe)" >> /tmp/homehook.log
             fi
-          elif [ "$conn" = 1 ]; then
+          else
             nosig_ticks=0
-            if [ "$nosig_up" = 1 ]; then
-              nosig_up=0
-              luna-send -n 1 luna://com.webos.applicationManager/closeByAppId "{\"id\":\"$LGSAVER\"}" </dev/null >/dev/null 2>&1
-              echo "$(date +%T) aerial: HDMI signal returned on $app" >> /tmp/homehook.log
+          fi
+          ;;
+        "$NOSIGNAL_APP")
+          nosig_ticks=0
+          # If the HDMI input transitions from disconnected (0) to connected (1), return to it automatically
+          if [ -n "$nosig_hdmi" ]; then
+            inp_info=$(luna-send -n 1 luna://com.webos.service.eim/getAllInputStatus '{}' </dev/null 2>/dev/null)
+            now_conn=$(python3 - "$nosig_hdmi" "$inp_info" <<'PY' 2>/dev/null
+import json, sys
+app_id, raw = sys.argv[1], sys.argv[2]
+try:
+    for d in json.loads(raw).get('devices', []):
+        if d.get('appId') == app_id:
+            print('1' if d.get('connected') else '0')
+            break
+except Exception:
+    pass
+PY
+)
+            if [ "$nosig_last_conn" = 0 ] && [ "$now_conn" = 1 ]; then
+              luna-send -n 1 luna://com.webos.applicationManager/launch "{\"id\":\"$nosig_hdmi\"}" </dev/null >/dev/null 2>&1
+              echo "$(date +%T) aerial: HDMI signal connected on $nosig_hdmi, returning" >> /tmp/homehook.log
+              nosig_hdmi=""
             fi
+            [ -n "$now_conn" ] && nosig_last_conn=$now_conn
           fi
           ;;
         *)
           nosig_ticks=0
-          if [ "$nosig_up" = 1 ] && [ "$app" != "$LGSAVER" ]; then
-            nosig_up=0
-          fi
+          nosig_hdmi=""
+          nosig_last_conn=""
           ;;
       esac
     else
