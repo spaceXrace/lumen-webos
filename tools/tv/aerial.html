@@ -1,0 +1,485 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Lumen Aerial</title>
+<style>
+  @font-face {
+    font-family: "LumenBold";
+    src: url("fonts/sf-bold.ttf") format("truetype"),
+         url("fonts/inter-bold.ttf") format("truetype");
+    font-weight: 700;
+    font-style: normal;
+  }
+  @font-face {
+    font-family: "LumenSemi";
+    src: url("fonts/sf-semi.ttf") format("truetype"),
+         url("fonts/inter-semi.ttf") format("truetype");
+    font-weight: 600;
+    font-style: normal;
+  }
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    background: #000;
+    overflow: hidden;
+    cursor: none;
+    user-select: none;
+    -webkit-user-select: none;
+    font-family: "LumenBold", "LumenSemi", -apple-system, "SF Pro Display", "Inter", "Helvetica Neue", sans-serif;
+  }
+  /* 1px short of fullscreen so webOS does not dismiss the screensaver on fullscreen video */
+  #video {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: calc(100% - 1px);
+    object-fit: cover;
+    opacity: 0;
+    transition: opacity 2.4s ease;
+    background: #000;
+  }
+  #video.on { opacity: 1; }
+  #video.fading { opacity: 0; transition-duration: 3.2s; }
+
+  /* Subtle dim veil + bottom gradient for calm OLED viewing */
+  #scrim {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background:
+      linear-gradient(to bottom,
+        rgba(0, 0, 0, 0.24) 0%,
+        rgba(0, 0, 0, 0.16) 52%,
+        rgba(0, 0, 0, 0.44) 82%,
+        rgba(0, 0, 0, 0.62) 100%);
+    opacity: 0;
+    transition: opacity 2.0s ease;
+  }
+  #scrim.on { opacity: 1; }
+
+  /* Bottom-left dim bold clock + date, gently drifting for OLED protection */
+  #hud {
+    position: absolute;
+    left: 112px;
+    bottom: 84px;
+    z-index: 2;
+    color: #fff;
+    opacity: 0;
+    transition: opacity 1.8s ease, transform 4s ease-in-out;
+    will-change: opacity, transform;
+  }
+  #hud.on { opacity: var(--hud-opacity, 0.45); }
+
+  #nosignal-badge {
+    display: none;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 22px;
+    padding: 11px 22px;
+    border-radius: 999px;
+    background: rgba(14, 16, 22, 0.56);
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    font-family: "LumenSemi", "LumenBold", -apple-system, sans-serif;
+    font-size: 24px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    color: rgba(255, 255, 255, 0.92);
+    width: fit-content;
+    text-shadow: 0 2px 12px rgba(0, 0, 0, 0.5);
+  }
+  #nosignal-badge.show { display: inline-flex; }
+  #nosignal-dot {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: rgba(255, 166, 77, 0.9);
+    box-shadow: 0 0 10px rgba(255, 166, 77, 0.65);
+    flex-shrink: 0;
+  }
+
+  #time-row {
+    display: flex;
+    align-items: baseline;
+    gap: 12px;
+    line-height: 0.96;
+  }
+  #time {
+    font-family: "LumenBold", -apple-system, sans-serif;
+    font-size: 116px;
+    font-weight: 700;
+    letter-spacing: -0.03em;
+    font-variant-numeric: tabular-nums;
+    text-shadow: 0 4px 28px rgba(0, 0, 0, 0.55);
+  }
+  #period {
+    font-family: "LumenSemi", "LumenBold", -apple-system, sans-serif;
+    font-size: 34px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    opacity: 0.88;
+    text-shadow: 0 2px 18px rgba(0, 0, 0, 0.55);
+  }
+  #date {
+    margin-top: 12px;
+    font-family: "LumenSemi", "LumenBold", -apple-system, sans-serif;
+    font-size: 30px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    opacity: 0.9;
+    text-shadow: 0 2px 18px rgba(0, 0, 0, 0.55);
+  }
+  body.clock-only #scrim { display: none; }
+  body.clock-only #video { display: none; }
+  body.clock-only #hud {
+    transition: opacity 1.8s ease, left 0.8s ease, bottom 0.8s ease, transform 4s ease-in-out;
+  }
+</style>
+</head>
+<body>
+<video id="video" muted autoplay playsinline></video>
+<div id="scrim"></div>
+<div id="hud">
+  <div id="nosignal-badge"><span id="nosignal-dot"></span><span id="nosignal-text">No HDMI signal</span></div>
+  <div id="time-row"><span id="time"></span><span id="period"></span></div>
+  <div id="date"></div>
+</div>
+<script>
+(function () {
+  var video = document.getElementById("video");
+  var scrim = document.getElementById("scrim");
+  var hud = document.getElementById("hud");
+  var timeEl = document.getElementById("time");
+  var periodEl = document.getElementById("period");
+  var dateEl = document.getElementById("date");
+  var noSigBadge = document.getElementById("nosignal-badge");
+  var noSigText = document.getElementById("nosignal-text");
+
+  var cfg = {
+    quality: "4k_sdr",
+    clock: "time_date",
+    opacity: "dim",
+    clock24: "auto",
+    locale: ""
+  };
+  var videos = [];
+  var order = [];
+  var orderIdx = 0;
+  var closing = false;
+  var fadingOut = false;
+  var stallCount = 0;
+  var lastTime = -1;
+  var clockOnly = false;
+  var noSignalMode = false;
+  var driftStep = 0;
+
+  function myAppId() {
+    try {
+      if (window.PalmSystem && PalmSystem.identifier) {
+        return String(PalmSystem.identifier).split(" ")[0];
+      }
+    } catch (e) {}
+    return "com.webos.app.screensaver";
+  }
+
+  function luna(uri, payload, cb) {
+    try {
+      if (typeof PalmServiceBridge === "undefined") {
+        if (cb) cb(null);
+        return;
+      }
+      var b = new PalmServiceBridge();
+      b.onservicecallback = function (msg) {
+        var r = null;
+        try { r = JSON.parse(msg); } catch (e) {}
+        if (cb) cb(r);
+      };
+      b.call(uri, JSON.stringify(payload || {}));
+    } catch (e) {
+      if (cb) cb(null);
+    }
+  }
+
+  function fetchJson(path, cb) {
+    try {
+      var xhr = new XMLHttpRequest();
+      xhr.open("GET", path, true);
+      xhr.onreadystatechange = function () {
+        if (xhr.readyState !== 4) return;
+        if (xhr.status === 200 || xhr.status === 0) {
+          try { cb(JSON.parse(xhr.responseText)); return; } catch (e) {}
+        }
+        cb(null);
+      };
+      xhr.send();
+    } catch (e) {
+      cb(null);
+    }
+  }
+
+  function parseLaunchParams() {
+    var params = {};
+    try {
+      var q = window.location.search.replace(/^\?/, "");
+      if (q) {
+        q.split("&").forEach(function (pair) {
+          var kv = pair.split("=");
+          if (kv[0]) params[decodeURIComponent(kv[0])] = decodeURIComponent(kv[1] || "");
+        });
+      }
+    } catch (e) {}
+    try {
+      if (window.PalmSystem && PalmSystem.launchParams) {
+        var lp = JSON.parse(PalmSystem.launchParams);
+        if (lp && typeof lp === "object") {
+          for (var k in lp) params[k] = lp[k];
+        }
+      }
+    } catch (e) {}
+    return params;
+  }
+
+  function applyNoSignal(params) {
+    var on = params.nosignal === true || params.nosignal === "1" || params.nosignal === "true";
+    noSignalMode = on;
+    if (on) {
+      var label = (params.input && String(params.input).trim()) ? String(params.input).trim() : "";
+      noSigText.textContent = label ? (label + " · No HDMI signal") : "No HDMI signal";
+      noSigBadge.classList.add("show");
+    } else {
+      noSigBadge.classList.remove("show");
+    }
+  }
+
+  function applyOpacity() {
+    var op = 0.45;
+    if (cfg.opacity === "subtle") op = 0.30;
+    else if (cfg.opacity === "normal") op = 0.72;
+    document.documentElement.style.setProperty("--hud-opacity", String(op));
+  }
+
+  function updateClock() {
+    var now = new Date();
+    var showClock = cfg.clock !== "off";
+    var showDate = cfg.clock === "time_date";
+    document.getElementById("time-row").style.display = showClock ? "flex" : "none";
+    dateEl.style.display = showDate ? "block" : "none";
+    if (!showClock && !noSignalMode) {
+      hud.classList.remove("on");
+      return;
+    }
+    var use24 = cfg.clock24 === true || cfg.clock24 === "24h" || cfg.clock24 === "auto";
+    if (cfg.clock24 === false || cfg.clock24 === "12h") use24 = false;
+    var h = now.getHours();
+    var m = now.getMinutes();
+    var mm = m < 10 ? "0" + m : String(m);
+    if (use24) {
+      var hh = h < 10 ? "0" + h : String(h);
+      timeEl.textContent = hh + ":" + mm;
+      periodEl.textContent = "";
+    } else {
+      var h12 = h % 12 || 12;
+      timeEl.textContent = h12 + ":" + mm;
+      periodEl.textContent = h < 12 ? "AM" : "PM";
+    }
+    if (showDate) {
+      try {
+        var loc = cfg.locale || undefined;
+        dateEl.textContent = now.toLocaleDateString(loc, { weekday: "long", day: "numeric", month: "long" });
+      } catch (e) {
+        var days = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+        var months = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+        dateEl.textContent = days[now.getDay()] + ", " + now.getDate() + " " + months[now.getMonth()];
+      }
+    }
+    hud.classList.add("on");
+  }
+
+  function driftHud() {
+    driftStep = (driftStep + 1) % 8;
+    if (clockOnly) {
+      var spots = [
+        [112, 84], [140, 120], [180, 96], [128, 150],
+        [980, 84], [1020, 120], [940, 140], [1000, 96]
+      ];
+      var s = spots[driftStep];
+      hud.style.left = s[0] + "px";
+      hud.style.bottom = s[1] + "px";
+      hud.style.transform = "translate3d(0,0,0)";
+    } else {
+      var dx = Math.round(Math.sin(driftStep * Math.PI / 4) * 14);
+      var dy = Math.round(Math.cos(driftStep * Math.PI / 4) * 10);
+      hud.style.transform = "translate3d(" + dx + "px," + dy + "px,0)";
+    }
+  }
+
+  function shuffle(n) {
+    var arr = [];
+    for (var i = 0; i < n; i++) arr.push(i);
+    for (var j = n - 1; j > 0; j--) {
+      var k = Math.floor(Math.random() * (j + 1));
+      var tmp = arr[j]; arr[j] = arr[k]; arr[k] = tmp;
+    }
+    return arr;
+  }
+
+  function urlFor(item) {
+    var q = cfg.quality || "4k_sdr";
+    var fallbacks = {
+      "4k_sdr": ["4k_sdr", "1080_sdr", "4k_hdr", "1080_hdr"],
+      "4k_hdr": ["4k_hdr", "4k_sdr", "1080_hdr", "1080_sdr"],
+      "1080_sdr": ["1080_sdr", "4k_sdr", "1080_hdr", "4k_hdr"],
+      "1080_hdr": ["1080_hdr", "1080_sdr", "4k_hdr", "4k_sdr"]
+    };
+    var keys = fallbacks[q] || fallbacks["4k_sdr"];
+    for (var i = 0; i < keys.length; i++) {
+      if (item[keys[i]]) return item[keys[i]];
+    }
+    return "";
+  }
+
+  function playNext() {
+    if (closing || clockOnly || !videos.length) return;
+    if (!order.length || orderIdx >= order.length) {
+      order = shuffle(videos.length);
+      orderIdx = 0;
+    }
+    var item = videos[order[orderIdx++]];
+    var url = urlFor(item);
+    if (!url) return;
+    fadingOut = false;
+    stallCount = 0;
+    lastTime = -1;
+    video.classList.remove("on", "fading");
+    video.src = url;
+    try { video.load(); } catch (e) {}
+    var p = video.play();
+    if (p && typeof p.catch === "function") {
+      p.catch(function () {});
+    }
+  }
+
+  video.addEventListener("playing", function () {
+    if (closing) return;
+    video.classList.remove("fading");
+    video.classList.add("on");
+    scrim.classList.add("on");
+  });
+
+  video.addEventListener("timeupdate", function () {
+    if (closing || fadingOut) return;
+    if (video.duration && isFinite(video.duration) && video.duration > 10) {
+      if (video.duration - video.currentTime <= 3.4) {
+        fadingOut = true;
+        video.classList.add("fading");
+      }
+    }
+  });
+
+  video.addEventListener("ended", function () {
+    if (!closing) playNext();
+  });
+
+  video.addEventListener("error", function () {
+    if (!closing) setTimeout(playNext, 1500);
+  });
+
+  setInterval(function () {
+    if (closing || clockOnly || !videos.length) return;
+    var ct = video.currentTime || 0;
+    if (ct === lastTime) {
+      stallCount++;
+      if (stallCount >= 18) {
+        stallCount = 0;
+        playNext();
+      }
+    } else {
+      stallCount = 0;
+      lastTime = ct;
+    }
+  }, 1000);
+
+  function closeNow() {
+    if (closing) return;
+    closing = true;
+    try { video.pause(); video.removeAttribute("src"); video.load(); } catch (e) {}
+    try { window.close(); } catch (e) {}
+  }
+
+  document.addEventListener("keydown", function () { closeNow(); });
+  document.addEventListener("mousedown", function () { closeNow(); });
+  document.addEventListener("visibilitychange", function () {
+    if (document.hidden) closeNow();
+  });
+  document.addEventListener("webOSRelaunch", function (e) {
+    if (e && e.detail && e.detail.close) {
+      closeNow();
+      return;
+    }
+    if (e && e.detail) applyNoSignal(e.detail);
+  });
+
+  function checkDecoderAndStart() {
+    if (noSignalMode) {
+      playNext();
+      return;
+    }
+    luna("luna://com.webos.service.videooutput/getStatus", {}, function (res) {
+      var busy = false;
+      try {
+        if (res && Array.isArray(res.video)) {
+          for (var i = 0; i < res.video.length; i++) {
+            var v = res.video[i];
+            if (v && v.appId && v.appId !== myAppId() && v.appId !== "com.webos.app.screensaver" && v.appId !== "com.webos.app.videoads") {
+              if (v.sinkType !== "MAIN" || v.sourcePort === undefined) busy = true;
+            }
+          }
+        }
+      } catch (e) {}
+      if (busy) {
+        clockOnly = true;
+        document.body.classList.add("clock-only");
+        driftHud();
+      } else {
+        playNext();
+      }
+    });
+  }
+
+  function boot() {
+    applyNoSignal(parseLaunchParams());
+    // Prevent webOS 25/26 from ending the screensaver when video starts
+    luna("luna://com.webos.service.screenmanager/setScreenSaverMode", { appId: myAppId(), mode: "manual" });
+    fetchJson("config/aerial.json", function (saved) {
+      if (saved && typeof saved === "object") {
+        if (saved.quality) cfg.quality = saved.quality;
+        if (saved.clock) cfg.clock = saved.clock;
+        if (saved.opacity) cfg.opacity = saved.opacity;
+        if (saved.clock24 !== undefined) cfg.clock24 = saved.clock24;
+        if (saved.locale) cfg.locale = saved.locale;
+      }
+      applyOpacity();
+      updateClock();
+      setInterval(updateClock, 5000);
+      setInterval(driftHud, 60000);
+      fetchJson("aerial-videos.json", function (list) {
+        if (Array.isArray(list) && list.length) {
+          videos = list;
+          checkDecoderAndStart();
+        } else {
+          clockOnly = true;
+          document.body.classList.add("clock-only");
+          driftHud();
+        }
+      });
+    });
+  }
+
+  boot();
+})();
+</script>
+</body>
+</html>

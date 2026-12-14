@@ -25,13 +25,13 @@ pub const SLEEP_MINUTES: [&str; 9] = ["off", "10", "20", "30", "60", "90", "120"
 pub const SOUND_MODES: [&str; 7] = ["standard", "news", "movie", "music", "sports", "game", "aiSound"];
 pub const SOUND_OUTPUTS: [&str; 6] = ["tv_speaker", "external_arc", "external_optical", "headphone", "lineout", "tv_speaker_headphone"];
 const NATIVE_DIR: &str = "/media/developer/apps/usr/palm/applications/com.samrenfrew.lumen.native";
-const TV_SCRIPTS: [&str; 8] = ["watch.sh", "stadia.sh", "resume.sh", "home-setup.sh", "privacy.sh", "gear.sh", "home.sh", "mute.sh"];
+const TV_SCRIPTS: [&str; 10] = ["watch.sh", "stadia.sh", "resume.sh", "home-setup.sh", "privacy.sh", "gear.sh", "home.sh", "mute.sh", "aerial.html", "aerial-videos.json"];
 const BOOT_DIR: &str = "/var/lib/webosbrew/init.d";
 const BOOT_HOOK: &str = "/var/lib/webosbrew/init.d/60-homehook";
 const DEV_APPS: &str = "/media/developer/apps/usr/palm/applications";
 const WEB_APPS: [&str; 3] = ["com.samrenfrew.lumen", "com.samrenfrew.lumen.guide", "com.samrenfrew.lumen.quick"];
 pub const SIDE_APPS: [&str; 1] = ["com.samrenfrew.lumen.native.overlay"];
-const HOME_ACTIONS: [(&str, &str); 20] = [
+const HOME_ACTIONS: [(&str, &str); 26] = [
     ("overlayGuideOn", "overlay guide on"),
     ("overlayGuideOff", "overlay guide off"),
     ("overlayQuickOn", "overlay quick on"),
@@ -44,6 +44,12 @@ const HOME_ACTIONS: [(&str, &str); 20] = [
     ("btReconnectSuppressOff", "bt-reconnect-suppress off"),
     ("unfuckMuteOn", "unfuck-mute on"),
     ("unfuckMuteOff", "unfuck-mute off"),
+    ("aerialSaverOn", "aerial-saver on"),
+    ("aerialSaverOff", "aerial-saver off"),
+    ("aerialSaverTest", "aerial-saver test"),
+    ("aerialSaverSync", "aerial-saver sync"),
+    ("aerialNoSignalOn", "aerial-nosignal on"),
+    ("aerialNoSignalOff", "aerial-nosignal off"),
     ("remoteBinds", "remote-binds"),
     ("retireSide", "retire-side"),
     ("nativeOn", "native-home on com.samrenfrew.lumen.native"),
@@ -655,7 +661,7 @@ fn install_inputhook_nomute_command() -> String {
         ),
         format!("n=0; while [ $n -lt 90 ] && [ ! -f {info} ]; do sleep 1; n=$((n+1)); done"),
         format!("sleep 2; kill $p 2>/dev/null; rm -f {ipk}"),
-        format!("if [ -f {info} ]; then {} >/dev/null 2>&1; [ -f {HOMEHOOK}/home-setup.sh ] && sh {HOMEHOOK}/home-setup.sh remote-binds >/dev/null 2>&1; [ -f {BOOT_HOOK} ] && {BOOT_HOOK} restart >/dev/null 2>&1; echo \"Installed — unplug TV for 30s to activate\"; else echo \"Could not install Input Hook NoMute\"; fi", luna_command("luna://com.webos.applicationManager/launch", json!({"id": NOMUTE_ID}))),
+        format!("if [ -f {info} ]; then {} >/dev/null 2>&1; [ -f {HOMEHOOK}/home-setup.sh ] && sh {HOMEHOOK}/home-setup.sh remote-binds >/dev/null 2>&1; [ -f {BOOT_HOOK} ] && {BOOT_HOOK} restart >/dev/null 2>&1; echo \"Installed! Unplug TV for 30s to reboot & activate\"; else echo \"Could not install Input Hook NoMute\"; fi", luna_command("luna://com.webos.applicationManager/launch", json!({"id": NOMUTE_ID}))),
     ]
     .join("\n")
 }

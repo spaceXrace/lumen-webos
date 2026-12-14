@@ -533,6 +533,9 @@ impl SettingsScreen {
                 }
             });
         }
+        if changes.iter().any(|(key, _)| matches!(key.as_str(), "aerialQuality" | "aerialClock" | "aerialOpacity" | "clockFormat")) {
+            root::home_setup("aerialSaverSync", |_| {});
+        }
     }
 
     fn changed(&mut self, changes: Vec<(String, Value)>) -> Outcome {
@@ -1002,6 +1005,11 @@ impl SettingsScreen {
             "bt-reconnect-suppress" => "btReconnectSuppressOn",
             "unfuck-mute" if s.unfuck_mute => "unfuckMuteOff",
             "unfuck-mute" => "unfuckMuteOn",
+            "aerial-saver" if s.aerial_saver => "aerialSaverOff",
+            "aerial-saver" => "aerialSaverOn",
+            "aerial-nosignal" if s.aerial_nosignal => "aerialNoSignalOff",
+            "aerial-nosignal" => "aerialNoSignalOn",
+            "aerial-test" => "aerialSaverTest",
             "inputhook-nomute" if s.inputhook_nomute => {
                 tv::run_job(live, id, dir, |done| root::home_setup("remoteBinds", move |r| done(r.map(|_| "Input Hook NoMute is installed".to_string()))));
                 return Outcome::Stay;
@@ -1030,7 +1038,7 @@ impl SettingsScreen {
             "privacy-updates" => "updatesOn",
             _ => return Outcome::Stay,
         };
-        if ["tv-home", "tv-power-on", "lg-home", "retire-web", "bt-reconnect-suppress", "unfuck-mute"].contains(&id) || id.starts_with("overlay-") {
+        if ["tv-home", "tv-power-on", "lg-home", "retire-web", "bt-reconnect-suppress", "unfuck-mute", "aerial-saver", "aerial-nosignal", "aerial-test"].contains(&id) || id.starts_with("overlay-") {
             tv::run_job(live, id, dir, move |done| root::home_setup(action, done));
         } else {
             tv::run_job(live, id, dir, move |done| root::privacy(action, done));

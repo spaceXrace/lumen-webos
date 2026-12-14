@@ -248,24 +248,42 @@ pub fn options(config: &Value, facts: &Facts) -> Vec<Opt> {
         r.switch("print-look", Group::Wallpaper, "Print look", "Pictures look printed on paper rather than lit up: a little darker, a faint cream tint, and light falling from the top left.", "printLook", false);
     }
 
-    let saver_on = flag(c, "ambientOn", false);
-    r.listed("ambient-on", Group::Screensaver, "Screensaver", "Enabled: this app's screensaver replaces the TV's, a slow crossfade of pictures with the clock; any key returns to the home screen. Disabled: the TV's default LG screensaver runs. The TV's own auto power-off still applies.", words(&["Enabled", "Disabled"]), vec![json!("on"), json!("off")], json!(if saver_on { "on" } else { "off" }));
-    if saver_on {
-        r.counted("idle-screensaver", Group::Screensaver, "Start on the home screen after", "Starts the screensaver when the home screen has been left alone this long. The TV's own screensaver timer still covers everything else.", words(&["Never", "30 seconds", "1 minute", "2 minutes", "5 minutes"]), &[0.0, 30.0, 60.0, 120.0, 300.0], "idleSeconds", 0.0);
-        if immich.ready {
-            r.named("saver-show", Group::Screensaver, "Show", "What the screensaver shows. Wallpaper pictures: the pictures picked in Wallpaper > Choose wallpaper. Immich photos: photos from your Immich server.", &["Wallpaper pictures", "Immich photos"], &["wallpaper", "immich"], "saverShow", "wallpaper");
+    let tv_ready = facts.tv.is_some_and(TvState::scripts_ready);
+    let saver_status = |id: &str, on: bool| -> String {
+        if facts.busy == id {
+            "Working".into()
+        } else if facts.tv.is_none() {
+            (if facts.tv_failed { "Not on a TV" } else { "Checking" }).into()
+        } else if !tv_ready {
+            "Needs TV scripts".into()
+        } else {
+            on_off(on)
         }
-        if immich.ready && text(c, "saverShow", "wallpaper") == "immich" {
-            let sources: Vec<(String, String)> = IMMICH_SOURCES.iter().map(|(k, t)| (k.to_string(), t.to_string())).chain(immich.albums.iter().map(|(id, title)| (format!("immich:album:{id}"), title.clone()))).collect();
-            let picks: Vec<usize> = text(c, "ambient", "immich:recent").split('|').filter_map(|k| sources.iter().position(|(key, _)| key == k)).collect();
-            let value = if picks.len() == 1 { sources[picks[0]].1.clone() } else { format!("{} sources", picks.len()) };
-            let kind = Kind::List { labels: sources.iter().map(|s| s.1.clone()).collect(), values: sources.iter().map(|s| json!(s.0)).collect(), at: picks.first().copied().unwrap_or(0), picks: Some(picks) };
-            r.out.push(Opt { id: "ambient", group: Group::Screensaver, label: "Immich photos".into(), description: "Which Immich photos the screensaver shows. Pick several and it mixes them.".into(), value, kind });
+    };
+    let saver_pre = if facts.tv.is_some() && !tv_ready { NEEDS_SCRIPTS } else { "" };
+    let aerial_on = facts.tv.is_some_and(|t| t.aerial_saver);
+    r.action(
+        "aerial-saver",
+        Group::Screensaver,
+        "Aerial screensaver",
+        format!("{saver_pre}Replaces LG's screensaver natively with Apple Aerial 4K flyovers and a dim, bold clock. Uses the TV's own screensaver timer with no flicker or hand-over."),
+        saver_status("aerial-saver", aerial_on),
+    );
+    r.action(
+        "aerial-nosignal",
+        Group::Screensaver,
+        "No HDMI signal",
+        format!("{saver_pre}Replaces LG's \"No Input Signal\" screen with Aerial flyovers and a subtle \"No HDMI signal\" badge when an HDMI input has no signal."),
+        saver_status("aerial-nosignal", facts.tv.is_some_and(|t| t.aerial_nosignal)),
+    );
+    if aerial_on || facts.tv.is_some_and(|t| t.aerial_nosignal) {
+        r.named("aerial-quality", Group::Screensaver, "Video quality", "Stream quality for Aerial flyovers. 4K SDR is crisp and avoids triggering HDR banners.", &["4K SDR", "4K HDR", "1080p SDR", "1080p HDR"], &["4k_sdr", "4k_hdr", "1080_sdr", "1080_hdr"], "aerialQuality", "4k_sdr");
+        r.named("ambient-brightness", Group::Screensaver, "Brightness", "Turns the TV's backlight down while the Aerial screensaver shows, and back up when you press a key.", &["Very dim", "Dim", "As TV is set"], &["low", "dim", "tv"], "ambientBrightness", "dim");
+        r.named("aerial-clock", Group::Screensaver, "Clock & date", "What to show in the bottom-left corner over the Aerial flyover.", &["Time & date", "Time only", "Off"], &["time_date", "time", "off"], "aerialClock", "time_date");
+        if text(c, "aerialClock", "time_date") != "off" {
+            r.named("aerial-opacity", Group::Screensaver, "Clock brightness", "How bright the bold clock and date appear over the flyover.", &["Subtle", "Dim", "Normal"], &["subtle", "dim", "normal"], "aerialOpacity", "dim");
         }
-        r.counted("ambient-seconds", Group::Screensaver, "Time on each picture", "How long each picture stays on the screensaver before the next one fades in.", words(&["10 seconds", "20 seconds", "30 seconds", "1 minute", "2 minutes", "5 minutes"]), &[10.0, 20.0, 30.0, 60.0, 120.0, 300.0], "ambientSeconds", 30.0);
-        r.named("ambient-brightness", Group::Screensaver, "Brightness", "Turns the TV's backlight down while the screensaver shows, and back up when you press a key.", &["As the TV is set", "Dim", "Very dim"], &["tv", "dim", "low"], "ambientBrightness", "dim");
-        let saver_cast = if flag(c, "saverForecast", false) { text(c, "saverForecastSize", "small") } else { "off" };
-        r.listed("saver-forecast", Group::Screensaver, "Weather widget", "The next few hours of weather on the screensaver, at the bottom between the clock and the date. Small: the next 6 hours. Large: the weather now with today's high and low, and the next 7 hours with the chance of rain. Needs a Weather city.", words(&["Off", "Small", "Large"]), vec![json!("off"), json!("small"), json!("large")], json!(saver_cast));
+        r.action("aerial-test", Group::Screensaver, "Preview screensaver", "Launches the Aerial screensaver right now so you can see how it looks. Press any key to close.".into(), if facts.busy == "aerial-test" { "Opening…".into() } else { "Preview".into() });
     }
 
     r.yes_no("brightness-on", Group::Brightness, "Brightness schedule", "Sets the TV's brightness at the start of the day, the evening and the night, and Eye Comfort if you choose. It works while Lumen is closed, and needs the TV scripts (Settings > System). A change by hand stays until the next part of the day. Turn off anything else that sets the brightness on a timer, such as Home Assistant, so the two do not fight.", &["Off", "On"], "brightnessOn", false);
@@ -445,7 +463,7 @@ fn tv_rows(r: &mut Rows, facts: &Facts) {
         "inputhook-nomute",
         Group::Tv,
         "Input Hook NoMute",
-        format!("{pre}Installs the patched LG Input Hook that lets you hold Volume Down smoothly without muting on 2025+ Magic Remotes. Removes stock LG Input Hook and keeps your keybinds. Unplug the TV for 30s afterwards to activate."),
+        format!("{pre}Installs the patched LG Input Hook for smooth Volume Down without muting on 2025+ remotes. Removes stock LG Input Hook and keeps your keybinds. Note: Input Hook NoMute will open once after installing — you MUST then fully reboot the TV (unplug from power for 30s; standby is not enough) to activate."),
         shown("inputhook-nomute", nomute_val),
     );
     let lumen_home = tv.is_some_and(|t| LUMEN_IDS.contains(&t.home.as_str()));
@@ -654,6 +672,9 @@ pub fn chosen(opt: &Opt, index: usize, config: &Value, cities: &[City], bt_audio
         "wp-type" => one("wallpaperType", value),
         "night-dim" => one("wallpaperDim", value),
         "saver-show" => one("saverShow", value),
+        "aerial-quality" => one("aerialQuality", value),
+        "aerial-clock" => one("aerialClock", value),
+        "aerial-opacity" => one("aerialOpacity", value),
         "ambient-brightness" => one("ambientBrightness", value),
         "clock-format" => one("clockFormat", value),
         "brightness-day-at" => one("blDayAt", value),

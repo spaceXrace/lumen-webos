@@ -76,6 +76,9 @@ OVERLAY_OFF=/var/lib/homehook/overlay   # overlay-<feature>-off switches off one
 LGSAVER=com.webos.app.screensaver
 LGSAVER_DIR=/usr/palm/applications/$LGSAVER   # mounted over by home-setup.sh saver-mount on (Lumen Screensaver)
 SAVER_COPY=/var/lib/homehook/saver-app
+AERIAL_COPY=/var/lib/homehook/aerial-app
+AERIAL_FLAG=/var/lib/homehook/aerial-saver
+NOSIGNAL_FLAG=/var/lib/homehook/aerial-nosignal
 SAVER_BL=/tmp/lumen-saver-backlight   # the backlight before Lumen Screensaver lowered it, kept until it is put back
 LUMEN_CONFIG=/var/lib/homehook/lumen-config.json
 IMMICH_CONFIG=/var/lib/homehook/immich.json
@@ -115,6 +118,10 @@ nshow=""                   # 1 while Lumen Screensaver's showing flag is up, 0 w
 nsover=0                   # 1 when the side app was already up as the TV started its screensaver
 nsgone=0                   # when its flag went, while the TV may still be in its screensaver state; 0 when not waiting
 tvdue=1                    # tv.json still to be written into Lumen Screensaver's folders
+aerial_mtime=""            # last mtime of LUMEN_CONFIG synced to aerial.json
+aerial_dim=0               # 1 while Aerial screensaver has lowered the backlight
+nosig_ticks=0              # consecutive ticks on an HDMI input with no signal
+nosig_up=0                 # 1 while Aerial No-Signal is showing over an HDMI input
 # prints the Lumen build in front, if any
 me_in_front() {
   for id in $ME; do case "$1" in *'"appId":"'$id'"'*) echo "$id"; return 0 ;; esac; done
@@ -250,6 +257,18 @@ PY
 }
 # starts Lumen Quick Settings hidden if it is installed and not open, so a gear press shows it at once; $1 names the reason in the log.
 # Called as the app in front changes (Lumen too), a while after the scripts start and after each wake.
+# true while Lumen's Aerial web screensaver is mounted over LG's screensaver
+aerial_mounted() {
+  [ -d "$AERIAL_COPY" ] && [ "$(stat -c %d:%i "$LGSAVER_DIR" 2>/dev/null)" = "$(stat -c %d:%i "$AERIAL_COPY" 2>/dev/null)" ]
+}
+# syncs Lumen's settings into aerial.json when lumen-config.json changes
+aerial_sync() {
+  [ -f "$LUMEN_CONFIG" ] || return
+  mt=$(stat -c %Y "$LUMEN_CONFIG" 2>/dev/null)
+  [ "$mt" = "$aerial_mtime" ] && return
+  aerial_mtime=$mt
+  [ -f /var/lib/homehook/home-setup.sh ] && sh /var/lib/homehook/home-setup.sh aerial-saver sync >/dev/null 2>&1
+}
 # true while Lumen's screensaver is enabled (either via flag file or lumen-config.json)
 ambient_wanted() {
   [ -f "$AMBIENT_FLAG" ] || grep -q '"ambientOn"[[:space:]]*:[[:space:]]*true' "$LUMEN_CONFIG" 2>/dev/null
@@ -409,7 +428,7 @@ bl_apply() {
   inp=$(bl_input)
   case " $blinputs " in
     *" $inp "*) ;;
-    *) if [ ! -f "$AMBIENT_ON" ] && [ "$nshow" != 1 ]; then
+    *) if [ ! -f "$AMBIENT_ON" ] && [ "$nshow" != 1 ] && [ "$aerial_dim" != 1 ]; then
          luna-send -n 1 luna://com.webos.settingsservice/setSystemSettings "{\"category\":\"picture\",\"settings\":{\"backlight\":\"$4\"}}" </dev/null >/dev/null 2>&1
          blinputs="$blinputs $inp"
          echo "$(date +%T) brightness: backlight $4 on $inp (from $1)" >> /tmp/homehook.log
@@ -554,7 +573,60 @@ while true; do
   # video wallpaper on and the launcher in front: no screensaver, LG's is ended as soon as it starts
   vid=0
   if [ -f "$VIDEO_FLAG" ] && [ -n "$front" ]; then vid=1; fi
-  if [ "$vid" -eq 1 ]; then
+  # Aerial screensaver & No HDMI Signal: natively mounted over LG's screensaver, so webOS runs it on its own timer with no hand-over
+  if aerial_mounted; then
+    aerial_sync
+    if [ "$pwstate" = "Screen Saver" ] || [ "$nosig_up" = 1 ]; then
+      if [ "$aerial_dim" != 1 ]; then aerial_dim=1; ns_dim; fi
+    else
+      if [ "$aerial_dim" = 1 ]; then aerial_dim=0; [ -f "$SAVER_BL" ] && ns_restore; fi
+    fi
+    if [ -f "$NOSIGNAL_FLAG" ] && [ "$pwstate" = Active ]; then
+      case "$app" in
+        com.webos.app.hdmi*)
+          inp_info=$(luna-send -n 1 luna://com.webos.service.eim/getAllInputStatus '{}' </dev/null 2>/dev/null)
+          sig=$(python3 - "$app" "$inp_info" <<'PY' 2>/dev/null
+import json, sys
+app_id, raw = sys.argv[1], sys.argv[2]
+try:
+    for d in json.loads(raw).get('devices', []):
+        if d.get('appId') == app_id:
+            print(('1' if d.get('connected') else '0') + '|' + (d.get('label') or ''))
+            break
+except Exception:
+    pass
+PY
+)
+          conn=${sig%%|*}
+          lbl=${sig#*|}
+          if [ "$conn" = 0 ]; then
+            nosig_ticks=$((nosig_ticks + 1))
+            if [ "$nosig_ticks" -eq 3 ] && [ "$nosig_up" = 0 ]; then
+              nosig_up=1
+              lbl_safe=$(printf '%s' "$lbl" | tr -cd 'A-Za-z0-9 ._+-')
+              luna-send -n 1 luna://com.webos.applicationManager/launch "{\"id\":\"$LGSAVER\",\"params\":{\"nosignal\":true,\"input\":\"$lbl_safe\"}}" </dev/null >/dev/null 2>&1
+              echo "$(date +%T) aerial: no HDMI signal on $app ($lbl_safe)" >> /tmp/homehook.log
+            fi
+          elif [ "$conn" = 1 ]; then
+            nosig_ticks=0
+            if [ "$nosig_up" = 1 ]; then
+              nosig_up=0
+              luna-send -n 1 luna://com.webos.applicationManager/closeByAppId "{\"id\":\"$LGSAVER\"}" </dev/null >/dev/null 2>&1
+              echo "$(date +%T) aerial: HDMI signal returned on $app" >> /tmp/homehook.log
+            fi
+          fi
+          ;;
+        *)
+          nosig_ticks=0
+          if [ "$nosig_up" = 1 ] && [ "$app" != "$LGSAVER" ]; then
+            nosig_up=0
+          fi
+          ;;
+      esac
+    else
+      nosig_ticks=0
+    fi
+  elif [ "$vid" -eq 1 ]; then
     case "$pw" in
       *'"Screen Saver"'*) luna-send -n 1 luna://com.webos.service.tvpower/power/turnOnScreen '{}' </dev/null >/dev/null 2>&1; echo "$(date +%T) ended screensaver (video wallpaper)" >> /tmp/homehook.log ;;
     esac

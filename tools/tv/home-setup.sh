@@ -65,6 +65,12 @@ WEB="com.samrenfrew.lumen com.samrenfrew.lumen.guide com.samrenfrew.lumen.quick"
 RETIRE="$HH/retire-web"              # there while the web Lumen waits for a restart to be uninstalled
 SAVER_COPY="$HH/saver-app"           # the side app with LG's screensaver id, mounted over LG's screensaver folder
 SAVER_FLAG="$HH/saver-mount"         # there while the screensaver mount is on; the guard mounts again at each boot
+AERIAL_COPY="$HH/aerial-app"         # Lumen's Aerial video screensaver web app, mounted over LG's screensaver folder
+AERIAL_FLAG="$HH/aerial-saver"       # there while Aerial screensaver is enabled
+NOSIGNAL_FLAG="$HH/aerial-nosignal"  # there while Aerial No HDMI Signal replacement is enabled
+LGVIDEOADS=com.webos.app.videoads
+LGVIDEOADS_DIR="${LGVIDEOADS_DIR:-/usr/palm/applications/$LGVIDEOADS}"
+AERIAL_VIDEOCOPY="$HH/aerial-videoads"
 BT_RECONNECT_FLAG="$HH/no-bt-reconnect"   # suppresses webOS's "connect to previously connected Bluetooth device again?" prompt
 BT_AUDIO_DB="${BT_AUDIO_DB:-/var/lib/bluetooth-audio/paired_audio_device_list.json}"
 KEYBINDS="${KEYBINDS:-}"
@@ -164,6 +170,8 @@ do_state () {
   if [ -f "$BT_RECONNECT_FLAG" ]; then echo bt_reconnect_suppress=on; else echo bt_reconnect_suppress=off; fi
   if [ -f "$UNFUCK_MUTE_FLAG" ]; then echo unfuck_mute=on; else echo unfuck_mute=off; fi
   if installed "$NOMUTE_APP"; then echo inputhook_nomute=on; else echo inputhook_nomute=off; fi
+  if [ -f "$AERIAL_FLAG" ] && aerial_mounted; then echo aerial_saver=on; else echo aerial_saver=off; fi
+  if [ -f "$NOSIGNAL_FLAG" ]; then echo aerial_nosignal=on; else echo aerial_nosignal=off; fi
 }
 
 lghome_pids () {   # LG's own Home: the Flutter runner given its id (webOS 25), or its own program on older firmware
@@ -383,6 +391,142 @@ saver_off () {
   say "saver-mount off: LG's screensaver is back ($(sam_type "$LGSAVER"))"
 }
 
+# ---- Aerial video screensaver & No HDMI Signal (mounted over LG's screensaver) ----
+
+aerial_mounted () { [ -d "$AERIAL_COPY" ] && [ "$(stat -c %d:%i "$LGSAVER_DIR" 2>/dev/null)" = "$(stat -c %d:%i "$AERIAL_COPY" 2>/dev/null)" ]; }
+videoads_mounted () { [ -d "$AERIAL_VIDEOCOPY" ] && [ "$(stat -c %d:%i "$LGVIDEOADS_DIR" 2>/dev/null)" = "$(stat -c %d:%i "$AERIAL_VIDEOCOPY" 2>/dev/null)" ]; }
+
+aerial_config () {
+  mkdir -p "$1/config" || return 1
+  loc=$($LUNA -n 1 luna://com.webos.settingsservice/getSystemSettings '{"keys":["localeInfo"]}' 2>/dev/null | sed -n 's/.*"UI": *"\([A-Za-z0-9-]*\)".*/\1/p')
+  hh=$($LUNA -n 1 luna://com.webos.service.systemservice/getPreferences '{"keys":["timeFormat"]}' 2>/dev/null | sed -n 's/.*"timeFormat": *"HH\([0-9]*\)".*/\1/p')
+  if command -v python3 >/dev/null 2>&1; then
+    python3 - "$HH/lumen-config.json" "$1/config/aerial.json" "$loc" "$hh" <<'PY' 2>>"$LOG"
+import json, os, sys
+src, dst, loc, hh = sys.argv[1:5]
+c = {}
+try:
+    raw = json.load(open(src))
+    c = raw.get('config', raw) if isinstance(raw, dict) else {}
+except Exception:
+    c = {}
+cf = c.get('clockFormat', 'auto')
+clock24 = True if cf == '24h' else (False if cf == '12h' else (hh != '12'))
+out = {
+    'quality': c.get('aerialQuality', '4k_sdr'),
+    'clock': c.get('aerialClock', 'time_date'),
+    'opacity': c.get('aerialOpacity', 'dim'),
+    'clock24': clock24,
+    'locale': loc or '',
+}
+tmp = dst + '.tmp'
+with open(tmp, 'w') as f: json.dump(out, f)
+os.chmod(tmp, 0o644)
+os.replace(tmp, dst)
+PY
+  else
+    printf '{"quality":"4k_sdr","clock":"time_date","opacity":"dim","clock24":%s,"locale":"%s"}\n' "$([ "$hh" = 12 ] && echo false || echo true)" "$loc" > "$1/config/aerial.json.tmp" \
+      && chmod 644 "$1/config/aerial.json.tmp" && mv -f "$1/config/aerial.json.tmp" "$1/config/aerial.json"
+  fi
+}
+
+aerial_stage_dir () {
+  dir="$1"; app_id="$2"
+  mkdir -p "$dir/fonts" "$dir/config" || return 1
+  cp -f "$HH/aerial.html" "$dir/aerial.html" || return 1
+  cp -f "$HH/aerial-videos.json" "$dir/aerial-videos.json" || return 1
+  chmod 644 "$dir/aerial.html" "$dir/aerial-videos.json"
+  # Copy bold/semibold fonts if available (SF Pro or Inter from Lumen Native)
+  lt=$(target 2>/dev/null)
+  for f in "$HH/fonts/sf-bold.ttf" "$HH/fonts/SF-Pro-Display-Bold.ttf" "$APPS/$lt/assets/sf-bold.ttf"; do
+    [ -f "$f" ] && cp -f "$f" "$dir/fonts/sf-bold.ttf" && chmod 644 "$dir/fonts/sf-bold.ttf" && break
+  done
+  for f in "$HH/fonts/sf-semibold.ttf" "$HH/fonts/SF-Pro-Display-Semibold.ttf" "$APPS/$lt/assets/sf-semibold.ttf"; do
+    [ -f "$f" ] && cp -f "$f" "$dir/fonts/sf-semi.ttf" && chmod 644 "$dir/fonts/sf-semi.ttf" && break
+  done
+  for f in "$APPS/$lt/assets/inter-700.ttf" "$APPS/$lt/assets/Inter-Bold.ttf" "$APPS/$lt/assets/font-bold.ttf"; do
+    [ -f "$f" ] && cp -f "$f" "$dir/fonts/inter-bold.ttf" && chmod 644 "$dir/fonts/inter-bold.ttf" && break
+  done
+  for f in "$APPS/$lt/assets/inter-600.ttf" "$APPS/$lt/assets/Inter-SemiBold.ttf" "$APPS/$lt/assets/font-600.ttf"; do
+    [ -f "$f" ] && cp -f "$f" "$dir/fonts/inter-semi.ttf" && chmod 644 "$dir/fonts/inter-semi.ttf" && break
+  done
+  cat > "$dir/appinfo.json" <<EOF
+{
+  "id": "$app_id",
+  "version": "1.0.0",
+  "vendor": "Lumen",
+  "type": "web",
+  "main": "aerial.html",
+  "title": "Screen Saver",
+  "icon": "",
+  "bgColor": "#000000",
+  "resolution": "1920x1080",
+  "visible": false,
+  "transparent": false,
+  "defaultWindowType": "screenSaver",
+  "noSplashOnLaunch": true,
+  "spinnerOnLaunch": false,
+  "disableBackHistoryAPI": true,
+  "requiredPermissions": ["all"]
+}
+EOF
+  chmod 644 "$dir/appinfo.json"
+  aerial_config "$dir"
+}
+
+aerial_on () {
+  [ -f "$HH/aerial.html" ] && [ -f "$HH/aerial-videos.json" ] || { say "aerial: scripts not installed yet"; return 1; }
+  [ -f "$BLOCK_SCHEMA" ] || { say "aerial: this TV has no blockSystemApp"; return 1; }
+  [ -d "$LGSAVER_DIR" ] || { say "aerial: no $LGSAVER_DIR on this TV"; return 1; }
+  rm -f "$HH/ambient-screensaver" "$HH/no-screensaver" "$SAVER_FLAG"
+  if saver_mounted; then umount "$LGSAVER_DIR" 2>/dev/null || umount -l "$LGSAVER_DIR" 2>/dev/null; fi
+  aerial_stage_dir "$AERIAL_COPY" "$LGSAVER" || { say "aerial: could not stage screensaver"; return 1; }
+  aerial_mounted || mount --bind "$AERIAL_COPY" "$LGSAVER_DIR" || { say "aerial: mount failed"; return 1; }
+  [ "$(sam_type "$LGSAVER")" = web ] || reread "$LGSAVER"
+  if [ -d "$LGVIDEOADS_DIR" ]; then
+    aerial_stage_dir "$AERIAL_VIDEOCOPY" "$LGVIDEOADS" && {
+      videoads_mounted || mount --bind "$AERIAL_VIDEOCOPY" "$LGVIDEOADS_DIR" 2>/dev/null
+      [ "$(sam_type "$LGVIDEOADS")" = web ] || reread "$LGVIDEOADS"
+    }
+  fi
+  touch "$AERIAL_FLAG"; sync
+  say "Aerial screensaver enabled"
+}
+
+aerial_off () {
+  rm -f "$AERIAL_FLAG" "$NOSIGNAL_FLAG"; sync
+  if aerial_mounted; then umount "$LGSAVER_DIR" 2>/dev/null || umount -l "$LGSAVER_DIR" 2>/dev/null; reread "$LGSAVER"; fi
+  if videoads_mounted; then umount "$LGVIDEOADS_DIR" 2>/dev/null || umount -l "$LGVIDEOADS_DIR" 2>/dev/null; reread "$LGVIDEOADS"; fi
+  say "Aerial screensaver disabled"
+}
+
+aerial_nosignal () {
+  case "$1" in
+    on)
+      if ! aerial_mounted; then aerial_on || return 1; fi
+      touch "$NOSIGNAL_FLAG"; sync
+      say "Aerial No HDMI Signal enabled"
+      ;;
+    off)
+      rm -f "$NOSIGNAL_FLAG"; sync
+      say "Aerial No HDMI Signal disabled"
+      ;;
+    *) echo "usage: aerial-nosignal on|off"; return 2 ;;
+  esac
+}
+
+aerial_sync_config () {
+  [ -d "$AERIAL_COPY" ] && aerial_config "$AERIAL_COPY"
+  [ -d "$AERIAL_VIDEOCOPY" ] && aerial_config "$AERIAL_VIDEOCOPY"
+}
+
+aerial_test () {
+  if ! aerial_mounted; then aerial_on || return 1; fi
+  aerial_sync_config
+  $LUNA -n 1 luna://com.webos.applicationManager/launch "{\"id\":\"$LGSAVER\"}" >/dev/null 2>&1
+  say "Launching Aerial screensaver"
+}
+
 power_on () {
   t=$(target "$1") || { say "power-on: no Lumen build installed${1:+ as $1}"; return 1; }
   grep -q "$OVERRIDE" "$BOOTD_BIN" 2>/dev/null || { say "power-on: bootd on this TV does not read $OVERRIDE; nothing changed"; return 1; }
@@ -453,7 +597,15 @@ do_guard () {
     rm -f "$OVERRIDE" "$OVR_SUM" "$STOCK_SUM"; sync
     log "guard: LG's $STOCK changed (firmware update?): power-on copy removed; run power-on on again"
   fi
-  [ -f "$BT_RECONNECT_FLAG" ] && clear_bt_last_soundout
+  if [ -f "$AERIAL_FLAG" ] || [ -f "$NOSIGNAL_FLAG" ]; then
+    if ! aerial_mounted; then
+      i=0; while [ $i -lt 60 ] && [ -z "$(sam_type "$LGSAVER")" ]; do sleep 2; i=$((i + 1)); done
+      aerial_on >/dev/null || log "guard: Aerial screensaver mount could not be put back"
+    else
+      aerial_sync_config
+    fi
+  fi
+  if [ -f "$BT_RECONNECT_FLAG" ]; then clear_bt_last_soundout; fi
   if [ -f "$UNFUCK_MUTE_FLAG" ] || [ -f "$REMOTE_BINDS" ]; then sync_remote_binds >/dev/null 2>&1; fi
 }
 
@@ -688,6 +840,8 @@ case "$1" in
   native-home) case "$2" in on) native_on "$3" ;; off) native_off ;; *) echo "usage: native-home on [app-id] | off"; exit 2 ;; esac ;;
   power-on) case "$2" in on) power_on "$3" ;; off) power_off ;; *) echo "usage: power-on on [app-id] | off"; exit 2 ;; esac ;;
   saver-mount) case "$2" in on) saver_on ;; off) saver_off ;; *) echo "usage: saver-mount on | off"; exit 2 ;; esac ;;
+  aerial-saver) case "$2" in on) aerial_on ;; off) aerial_off ;; test) aerial_test ;; sync) aerial_sync_config ;; *) echo "usage: aerial-saver on|off|test|sync"; exit 2 ;; esac ;;
+  aerial-nosignal) aerial_nosignal "$2" ;;
   retire-web) retire_web ;;
   retire-side) retire_side ;;
   overlay) overlay_feature "$2" "$3" ;;

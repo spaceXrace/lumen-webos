@@ -33,6 +33,8 @@ pub struct TvState {
     pub bt_reconnect_suppress: bool,
     pub unfuck_mute: bool,
     pub inputhook_nomute: bool,
+    pub aerial_saver: bool,
+    pub aerial_nosignal: bool,
 }
 
 pub const OVERLAY_FEATURES: [&str; 4] = ["guide", "quick", "saver", "dock"];
@@ -62,6 +64,8 @@ pub fn parse_tv_state(text: &str) -> TvState {
         bt_reconnect_suppress: field("bt_reconnect_suppress") == "on",
         unfuck_mute: field("unfuck_mute") == "on",
         inputhook_nomute: field("inputhook_nomute") == "on",
+        aerial_saver: field("aerial_saver") == "on",
+        aerial_nosignal: field("aerial_nosignal") == "on",
     }
 }
 

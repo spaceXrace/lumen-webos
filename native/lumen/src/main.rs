@@ -1177,18 +1177,7 @@ impl App {
     }
 
     fn idle_wait_ms(&mut self) -> Option<u32> {
-        let idle_ms = self.settings.idle_seconds * 1000;
-        let can_idle = self.lab.is_none() && self.panel.is_none() && self.saver.is_none() && self.guide.is_none();
-        if !self.settings.ambient_on || idle_ms == 0 || self.hidden || self.on_its_own() || !can_idle {
-            return None;
-        }
-        let left_alone = ticks().wrapping_sub(self.touched_at);
-        if left_alone >= idle_ms {
-            self.open_saver();
-            self.redraw = true;
-            return None;
-        }
-        Some(idle_ms - left_alone)
+        None
     }
 
     fn hold_wait_ms(&mut self) -> Option<u32> {
