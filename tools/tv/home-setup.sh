@@ -488,11 +488,13 @@ aerial_off () {
 }
 
 aerial_nosignal_install () {
-  [ -f "$HH/nosignal.ipk" ] || return 1
+  [ -f "$HH/nosignal.pkg" ] || return 1
   if ! installed "$NOSIGNAL_APP"; then
-    $LUNA -w 60000 -i 'luna://com.webos.appInstallService/dev/install' "{\"id\":\"com.ares.defaultName\",\"ipkUrl\":\"$HH/nosignal.ipk\",\"subscribe\":true}" >/dev/null 2>&1 & p=$!
+    cp -f "$HH/nosignal.pkg" /tmp/lumen-nosignal.ipk || return 1
+    $LUNA -w 60000 -i 'luna://com.webos.appInstallService/dev/install' '{"id":"com.ares.defaultName","ipkUrl":"/tmp/lumen-nosignal.ipk","subscribe":true}' >/dev/null 2>&1 & p=$!
     n=0; while [ $n -lt 45 ] && ! installed "$NOSIGNAL_APP"; do sleep 1; n=$((n+1)); done
     sleep 1; kill $p 2>/dev/null
+    rm -f /tmp/lumen-nosignal.ipk
   fi
   installed "$NOSIGNAL_APP"
 }
