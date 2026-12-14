@@ -31,6 +31,7 @@ pub struct TvState {
     pub web: String,
     pub overlay_off: Vec<String>,
     pub bt_reconnect_suppress: bool,
+    pub unfuck_mute: bool,
 }
 
 pub const OVERLAY_FEATURES: [&str; 4] = ["guide", "quick", "saver", "dock"];
@@ -58,6 +59,7 @@ pub fn parse_tv_state(text: &str) -> TvState {
         web: field("web"),
         overlay_off: OVERLAY_FEATURES.iter().filter(|f| field(&format!("overlay_{f}")) == "off").map(|f| f.to_string()).collect(),
         bt_reconnect_suppress: field("bt_reconnect_suppress") == "on",
+        unfuck_mute: field("unfuck_mute") == "on",
     }
 }
 
@@ -421,12 +423,14 @@ mod tests {
 
     #[test]
     fn the_overlays_switched_off_features_are_read_from_the_tv_state() {
-        let state = parse_tv_state("home=x\noverlay_guide=on\noverlay_quick=off\noverlay_saver=on\noverlay_dock=off\nbt_reconnect_suppress=on\n");
+        let state = parse_tv_state("home=x\noverlay_guide=on\noverlay_quick=off\noverlay_saver=on\noverlay_dock=off\nbt_reconnect_suppress=on\nunfuck_mute=on\n");
         assert_eq!(state.overlay_off, ["quick", "dock"]);
         assert!(state.bt_reconnect_suppress);
+        assert!(state.unfuck_mute);
         let default = parse_tv_state("home=x\n");
         assert!(default.overlay_off.is_empty());
         assert!(!default.bt_reconnect_suppress);
+        assert!(!default.unfuck_mute);
     }
 
     #[test]

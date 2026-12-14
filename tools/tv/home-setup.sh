@@ -67,6 +67,10 @@ SAVER_COPY="$HH/saver-app"           # the side app with LG's screensaver id, mo
 SAVER_FLAG="$HH/saver-mount"         # there while the screensaver mount is on; the guard mounts again at each boot
 BT_RECONNECT_FLAG="$HH/no-bt-reconnect"   # suppresses webOS's "connect to previously connected Bluetooth device again?" prompt
 BT_AUDIO_DB="${BT_AUDIO_DB:-/var/lib/bluetooth-audio/paired_audio_device_list.json}"
+KEYBINDS="${KEYBINDS:-/home/root/.config/lginputhook/keybinds.json}"
+UNFUCK_MUTE_FLAG="$HH/unfuck-mute"        # disables hold-Vol-Down mute (113) and maps Mute toggle to AI button (428)
+REMOTE_BINDS="$HH/remote-binds.json"      # Lumen's remapped remote app buttons (uinput_code -> appId or "disable")
+MUTE_SCRIPT="$HH/mute.sh"
 BLOCK_SCHEMA=/etc/palm/schemas/sam/applicationManager.blockSystemApp.schema
 LOADED="${LOADED:-/tmp/lumen-poweron.loaded}"   # what bootd read at this boot (written once per boot by the guard): an app id or "off"
 REASONS="remoteKey localKey micomPower wakeOnLan wakeOnWiFi"
@@ -157,6 +161,7 @@ do_state () {
   else echo saver=off; fi
   for f in $OVERLAY_FEATURES; do if [ -f "$HH/overlay-$f-off" ]; then echo "overlay_$f=off"; else echo "overlay_$f=on"; fi; done
   if [ -f "$BT_RECONNECT_FLAG" ]; then echo bt_reconnect_suppress=on; else echo bt_reconnect_suppress=off; fi
+  if [ -f "$UNFUCK_MUTE_FLAG" ]; then echo unfuck_mute=on; else echo unfuck_mute=off; fi
 }
 
 lghome_pids () {   # LG's own Home: the Flutter runner given its id (webOS 25), or its own program on older firmware
@@ -447,6 +452,7 @@ do_guard () {
     log "guard: LG's $STOCK changed (firmware update?): power-on copy removed; run power-on on again"
   fi
   [ -f "$BT_RECONNECT_FLAG" ] && clear_bt_last_soundout
+  if [ -f "$UNFUCK_MUTE_FLAG" ] || [ -f "$REMOTE_BINDS" ]; then sync_remote_binds >/dev/null 2>&1; fi
 }
 
 web_named () { case " $WEB " in *" $1 "*) [ -n "$1" ] ;; *) false ;; esac; }
@@ -548,6 +554,109 @@ bt_reconnect_suppress () {
   esac
 }
 
+sync_remote_binds () {
+  mkdir -p "$(dirname "$KEYBINDS")" 2>/dev/null
+  unfuck=0; [ -f "$UNFUCK_MUTE_FLAG" ] && unfuck=1
+  if command -v python3 >/dev/null 2>&1; then
+    python3 - "$KEYBINDS" "$REMOTE_BINDS" "$unfuck" "$MUTE_SCRIPT" <<'PY' 2>>"$LOG"
+import json, os, re, sys
+kb_path, rb_path, unfuck, mute_sh = sys.argv[1], sys.argv[2], sys.argv[3] == '1', sys.argv[4]
+APP_KEYS = ('1037', '1038', '1042', '1044', '1043', '1086')
+try:
+    with open(kb_path) as f: binds = json.load(f)
+    if not isinstance(binds, dict): binds = {}
+except Exception:
+    binds = {}
+want = dict(binds)
+if unfuck:
+    want['113'] = {'action': 'ignore'}
+    want['428'] = {'action': 'exec', 'command': 'sh ' + mute_sh}
+else:
+    if want.get('113') == {'action': 'ignore'}:
+        want.pop('113', None)
+    if isinstance(want.get('428'), dict) and mute_sh in str(want['428'].get('command', '')):
+        want.pop('428', None)
+try:
+    with open(rb_path) as f: app_binds = json.load(f)
+    if not isinstance(app_binds, dict): app_binds = {}
+except Exception:
+    app_binds = {}
+for k in APP_KEYS:
+    t = app_binds.get(k)
+    if t == 'disable':
+        want[k] = {'action': 'ignore'}
+    elif isinstance(t, str) and re.match(r'^[A-Za-z0-9._-]+$', t) and t != 'default':
+        want[k] = {'action': 'launch', 'id': t}
+    else:
+        want.pop(k, None)
+if want != binds or not os.path.exists(kb_path):
+    tmp = kb_path + '.tmp'
+    with open(tmp, 'w') as f:
+        json.dump(want, f, indent=2)
+    os.replace(tmp, kb_path)
+PY
+  elif command -v node >/dev/null 2>&1; then
+    node -e '
+      var fs = require("fs");
+      var kbPath = process.argv[1], rbPath = process.argv[2], unfuck = process.argv[3] === "1", muteSh = process.argv[4];
+      var APP_KEYS = ["1037", "1038", "1042", "1044", "1043", "1086"];
+      var binds = {};
+      try { var parsed = JSON.parse(fs.readFileSync(kbPath, "utf8")); if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) binds = parsed; } catch (e) {}
+      var want = Object.assign({}, binds);
+      if (unfuck) {
+        want["113"] = { action: "ignore" };
+        want["428"] = { action: "exec", command: "sh " + muteSh };
+      } else {
+        if (want["113"] && want["113"].action === "ignore" && Object.keys(want["113"]).length === 1) delete want["113"];
+        if (want["428"] && String(want["428"].command || "").indexOf(muteSh) !== -1) delete want["428"];
+      }
+      var appBinds = {};
+      try { var rp = JSON.parse(fs.readFileSync(rbPath, "utf8")); if (rp && typeof rp === "object" && !Array.isArray(rp)) appBinds = rp; } catch (e) {}
+      APP_KEYS.forEach(function(k) {
+        var t = appBinds[k];
+        if (t === "disable") {
+          want[k] = { action: "ignore" };
+        } else if (typeof t === "string" && /^[A-Za-z0-9._-]+$/.test(t) && t !== "default") {
+          want[k] = { action: "launch", id: t };
+        } else {
+          delete want[k];
+        }
+      });
+      if (JSON.stringify(want) !== JSON.stringify(binds) || !fs.existsSync(kbPath)) {
+        fs.writeFileSync(kbPath + ".tmp", JSON.stringify(want, null, 2) + "\n");
+        fs.renameSync(kbPath + ".tmp", kbPath);
+      }
+    ' "$KEYBINDS" "$REMOTE_BINDS" "$unfuck" "$MUTE_SCRIPT" 2>>"$LOG"
+  else
+    say "remote-binds: failed (no python3 or node)"
+    return 1
+  fi
+}
+
+unfuck_mute () {
+  case "$1" in
+    on)
+      touch "$UNFUCK_MUTE_FLAG"
+      sync_remote_binds || return 1
+      sync
+      say "Unfuck Mute enabled: AI button toggles mute"
+      ;;
+    off)
+      rm -f "$UNFUCK_MUTE_FLAG"
+      sync_remote_binds || return 1
+      sync
+      say "Unfuck Mute disabled"
+      ;;
+    *) echo "usage: unfuck-mute on|off"; return 2 ;;
+  esac
+}
+
+remote_binds () {
+  sync_remote_binds || return 1
+  sync
+  say "Remote app buttons updated"
+}
+
 case "$1" in
   check) do_check ;;
   status) do_status ;;
@@ -559,6 +668,8 @@ case "$1" in
   retire-side) retire_side ;;
   overlay) overlay_feature "$2" "$3" ;;
   bt-reconnect-suppress) bt_reconnect_suppress "$2" ;;
+  unfuck-mute) unfuck_mute "$2" ;;
+  remote-binds) remote_binds ;;
   lg-home) lg_home ;;
   lg-home-return) lg_home_return ;;
   guard) do_guard ;;

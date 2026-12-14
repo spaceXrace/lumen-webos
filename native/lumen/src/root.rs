@@ -5,7 +5,7 @@ const EXEC: &str = "luna://org.webosbrew.hbchannel.service/exec";
 const HOMEHOOK: &str = "/var/lib/homehook";
 const LOG: &str = "/var/lib/homehook/lumen.log";
 const LOG_MAX_BYTES: usize = 64 * 1024;
-const SHARED_FILES: [&str; 4] = ["lumen-config.json", "recent", "immich.json", "backlight-schedule"];
+const SHARED_FILES: [&str; 5] = ["lumen-config.json", "recent", "immich.json", "backlight-schedule", "remote-binds.json"];
 const IMMICH_SERVER: &str = "immich.json";
 const SHARED_LOGOS: &str = "/var/lib/homehook/logos";
 const PROGRAM_PF: &str = "com.webos.service.legacybroadcast.programPF:4";
@@ -25,13 +25,13 @@ pub const SLEEP_MINUTES: [&str; 9] = ["off", "10", "20", "30", "60", "90", "120"
 pub const SOUND_MODES: [&str; 7] = ["standard", "news", "movie", "music", "sports", "game", "aiSound"];
 pub const SOUND_OUTPUTS: [&str; 6] = ["tv_speaker", "external_arc", "external_optical", "headphone", "lineout", "tv_speaker_headphone"];
 const NATIVE_DIR: &str = "/media/developer/apps/usr/palm/applications/com.samrenfrew.lumen.native";
-const TV_SCRIPTS: [&str; 7] = ["watch.sh", "stadia.sh", "resume.sh", "home-setup.sh", "privacy.sh", "gear.sh", "home.sh"];
+const TV_SCRIPTS: [&str; 8] = ["watch.sh", "stadia.sh", "resume.sh", "home-setup.sh", "privacy.sh", "gear.sh", "home.sh", "mute.sh"];
 const BOOT_DIR: &str = "/var/lib/webosbrew/init.d";
 const BOOT_HOOK: &str = "/var/lib/webosbrew/init.d/60-homehook";
 const DEV_APPS: &str = "/media/developer/apps/usr/palm/applications";
 const WEB_APPS: [&str; 3] = ["com.samrenfrew.lumen", "com.samrenfrew.lumen.guide", "com.samrenfrew.lumen.quick"];
 pub const SIDE_APPS: [&str; 1] = ["com.samrenfrew.lumen.native.overlay"];
-const HOME_ACTIONS: [(&str, &str); 17] = [
+const HOME_ACTIONS: [(&str, &str); 20] = [
     ("overlayGuideOn", "overlay guide on"),
     ("overlayGuideOff", "overlay guide off"),
     ("overlayQuickOn", "overlay quick on"),
@@ -42,6 +42,9 @@ const HOME_ACTIONS: [(&str, &str); 17] = [
     ("overlayDockOff", "overlay dock off"),
     ("btReconnectSuppressOn", "bt-reconnect-suppress on"),
     ("btReconnectSuppressOff", "bt-reconnect-suppress off"),
+    ("unfuckMuteOn", "unfuck-mute on"),
+    ("unfuckMuteOff", "unfuck-mute off"),
+    ("remoteBinds", "remote-binds"),
     ("retireSide", "retire-side"),
     ("nativeOn", "native-home on com.samrenfrew.lumen.native"),
     ("nativeOff", "native-home off"),
@@ -468,6 +471,17 @@ pub fn copy_icons(icons: &[(String, String)], into_dir: &str, then: impl FnOnce(
 
 pub fn write_shared_file(name: &str, text: &str, then: impl FnOnce(Result<String, String>) + Send + 'static) {
     run(write_shared_file_command(name, text), 8000, then);
+}
+
+fn write_remote_binds_command(text: &str) -> String {
+    format!(
+        "mkdir -p {HOMEHOOK} && echo {} | base64 -d > {HOMEHOOK}/remote-binds.json.tmp && mv {HOMEHOOK}/remote-binds.json.tmp {HOMEHOOK}/remote-binds.json && [ -f {HOMEHOOK}/home-setup.sh ] && sh {HOMEHOOK}/home-setup.sh remote-binds 2>&1; true",
+        base64(text.as_bytes())
+    )
+}
+
+pub fn write_remote_binds(text: &str, then: impl FnOnce(Result<String, String>) + Send + 'static) {
+    run(Some(write_remote_binds_command(text)), 8000, then);
 }
 
 pub fn uninstall(id: &str, then: impl FnOnce(Result<bool, String>) + Send + 'static) {

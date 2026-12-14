@@ -10,6 +10,7 @@ This repository is a personal fork of [samrenfrew/lumen-webos](https://github.co
 - **Improved Quick Settings / Control Center Sound menu.** Replaces the old sound mode picker with an audio output switcher (TV speakers, external outputs, and paired Bluetooth speakers or headphones).
 - **Settings > Control Center.** Choose which audio outputs and optional TV sound modes appear in Control Center and Quick Settings.
 - **Bluetooth reconnect banner suppression.** Option in Settings > System to suppress LG's reconnect prompt for Bluetooth audio devices.
+- **Settings > Remote & Power (Unfuck Mute & App buttons).** Replaces `Home and Power` with `Remote & Power`. Includes **Unfuck Mute** to remove hold Volume Down to mute on 2025+ LG Magic Remotes and map Mute to the AI button instead, plus an **App buttons** menu to remap dedicated remote buttons (Netflix, Prime Video, Disney+, Rakuten TV, LG Channels, Alexa) to any HDMI input or installed app, or disable them via LG Input Hook.
 
 ## Why it moved to native
 
@@ -50,7 +51,7 @@ Lumen Native is built for this one TV: its graphics chip, its SDL and its system
 - **Dock over apps.** Home over an app brings up your app bar over it. OK opens an app, Down or a second Home opens Lumen.
 - **Screensaver.** Your wallpaper pictures, or your own photos from an [Immich](https://immich.app/) server, with a large clock and the weather. Portrait photos show in pairs, and each photo slowly grows so nothing stays still. It can dim the backlight.
 - **Screensaver over apps.** The same screensaver over the app you are watching, in LG's screensaver's place, so a key takes you back to where you left off. Home closes it.
-- **Settings.** Wallpapers (Landscapes and Art, each with its title and credit), Immich, the brightness schedule for each part of the day, Control Center, the side apps, Home and Power, Privacy (withdraws LG's data agreements and blocks its ad servers), TV scripts and backup.
+- **Settings.** Wallpapers (Landscapes and Art, each with its title and credit), Immich, the brightness schedule for each part of the day, Control Center, the side apps, Remote & Power (Unfuck Mute, app button remapping, Home button and power-on), Privacy (withdraws LG's data agreements and blocks its ad servers), TV scripts and backup.
 
 ### Left out from the web Lumen
 
@@ -89,13 +90,13 @@ The public build has no third-party app logos and no SF font. Apps without an ic
 
 ### What the TV scripts do
 
-Without the TV scripts, these do not work: the Recent row, the screensaver in LG's place, the brightness schedule, Home and Power, Privacy, and the LIST, GUIDE, gear and Home buttons for Lumen Overlay.
+Without the TV scripts, these do not work: the Recent row, the screensaver in LG's place, the brightness schedule, Remote & Power (including Unfuck Mute and app button remapping), Privacy, and the LIST, GUIDE, gear and Home buttons for Lumen Overlay.
 
 The scripts live in `/var/lib/homehook/` on the TV, and the Homebrew Channel starts them at boot through `/var/lib/webosbrew/init.d/60-homehook`. To remove them, delete that file on the TV and restart it.
 
 ### Open Lumen Native with the Home button
 
-Settings > Home and Power > Home button opens makes the Home button, Exit and Back out of an app open Lumen Native. The same page can make the TV start on Lumen Native when it is switched on.
+Settings > Remote & Power > Home button opens makes the Home button, Exit and Back out of an app open Lumen Native. The same page can make the TV start on Lumen Native when it is switched on.
 
 If you use [LG Input Hook](https://github.com/Simon34545/lginputhook), you can map the Home button to `com.samrenfrew.lumen.native` there instead.
 
@@ -104,7 +105,7 @@ If you use [LG Input Hook](https://github.com/Simon34545/lginputhook), you can m
 Lumen Native has a new app id, `com.samrenfrew.lumen.native`, so it installs beside the web Lumen and never replaces it through a Channel update.
 
 - **Your settings come with you.** Both apps read the same settings file, so your apps, wallpaper, Immich server and brightness schedule are there on the first launch.
-- **Remove the old one when you are happy.** Settings > Home and Power shows an "Old Lumen" row while the web Lumen or its side apps are installed. Remove points the Home button and power-on at Lumen Native first, then uninstalls the old apps. If the TV still opens the old one at power-on, they go at the next restart.
+- **Remove the old one when you are happy.** Settings > Remote & Power shows an "Old Lumen" row while the web Lumen or its side apps are installed. Remove points the Home button and power-on at Lumen Native first, then uninstalls the old apps. If the TV still opens the old one at power-on, they go at the next restart.
 
 ## The old web Lumen
 

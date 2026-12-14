@@ -31,6 +31,14 @@ const OVERLAY_ROWS: [(&str, &str, &str); 4] = [
     ("overlay-dock", "Dock over apps", "Home over an app brings up Lumen's dock over it: OK opens an app, Down or a second Home opens Lumen. Off makes Home open Lumen at once."),
 ];
 pub const SIDE_OPTIONS: [&str; 1] = ["side-overlay"];
+pub const REMOTE_BUTTONS: [(&str, &str); 6] = [
+    ("1037", "Netflix"),
+    ("1038", "Prime Video"),
+    ("1042", "Disney+"),
+    ("1044", "Rakuten TV"),
+    ("1043", "LG Channels"),
+    ("1086", "Alexa"),
+];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Group {
@@ -59,7 +67,7 @@ pub const GROUPS: [(Group, &str, &str); 13] = [
     (Group::Appearance, "Appearance", CONTRAST),
     (Group::Photos, "Immich", IMAGE),
     (Group::Region, "Region", GLOBE),
-    (Group::Tv, "Home and Power", POWER),
+    (Group::Tv, "Remote & Power", POWER),
     (Group::Privacy, "Privacy", EYE),
     (Group::SideApps, "Side apps", GRID),
     (Group::System, "System", GEAR),
@@ -380,7 +388,7 @@ pub fn options(config: &Value, facts: &Facts) -> Vec<Opt> {
             _ => "Not in this build",
         },
     };
-    r.action("tv-scripts", Group::System, "TV scripts", "The scripts Lumen runs on the TV as root: the Home button watcher, Home and Power, and Privacy. They ship inside Lumen; this copies this build's into place and restarts them. Needs the Homebrew Channel with root.".into(), scripts.into());
+    r.action("tv-scripts", Group::System, "TV scripts", "The scripts Lumen runs on the TV as root: the Home button watcher, Remote & Power, and Privacy. They ship inside Lumen; this copies this build's into place and restarts them. Needs the Homebrew Channel with root.".into(), scripts.into());
     let bt_prompt = match facts.tv {
         _ if facts.busy == "bt-reconnect-suppress" => "Working".into(),
         None if facts.tv_failed => "Not on a TV".into(),
@@ -418,6 +426,13 @@ fn tv_rows(r: &mut Rows, facts: &Facts) {
     };
     let pre = if tv.is_some() && !ready { NEEDS_SCRIPTS } else { "" };
     let on_off = |v: &str| (if v == "on" { "On" } else if v == "off" { "Off" } else { "Not on this TV" }).to_string();
+    r.action(
+        "unfuck-mute",
+        Group::Tv,
+        "Unfuck Mute",
+        format!("{pre}Removes hold Volume Down to mute on 2025+ LG Magic Remotes and maps Mute to the AI button instead. Requires LG Input Hook."),
+        shown("unfuck-mute", on_off_flag(tv.is_some_and(|t| t.unfuck_mute))),
+    );
     let lumen_home = tv.is_some_and(|t| LUMEN_IDS.contains(&t.home.as_str()));
     let native_why = tv.map_or("", TvState::native_why);
     r.action("tv-home", Group::Tv, "Home button opens", format!("{pre}{}", if !native_why.is_empty() && !lumen_home { native_why } else { "Which app LG's own Home routes open: the Home button, Exit, and Back out of an app. Lumen's LG Home button still opens LG Home. LG Input Hook can keep its Home mapping." }), shown("tv-home", (if lumen_home { "Lumen" } else if !native_why.is_empty() { "Not available" } else { "LG Home" }).into()));
@@ -665,6 +680,36 @@ pub fn brightness_schedule(config: &Value) -> String {
     format!("{lines}ramp {}\n", level("blRamp", 0.0))
 }
 
+pub fn remote_binds_summary(config: &Value) -> String {
+    let count = config["remoteAppBinds"]
+        .as_object()
+        .map_or(0, |m| {
+            REMOTE_BUTTONS
+                .iter()
+                .filter(|(code, _)| m.get(*code).and_then(Value::as_str).is_some_and(|v| !v.is_empty() && v != "default"))
+                .count()
+        });
+    match count {
+        0 => "Default".into(),
+        1 => "1 remapped".into(),
+        n => format!("{n} remapped"),
+    }
+}
+
+pub fn remote_binds_json(config: &Value) -> String {
+    let mut out = serde_json::Map::new();
+    if let Some(map) = config["remoteAppBinds"].as_object() {
+        for (code, _) in REMOTE_BUTTONS {
+            if let Some(target) = map.get(code).and_then(Value::as_str) {
+                if !target.is_empty() && target != "default" {
+                    out.insert(code.to_string(), json!(target));
+                }
+            }
+        }
+    }
+    Value::Object(out).to_string()
+}
+
 pub fn toggled(ids: &[String], id: &str) -> Vec<String> {
     if ids.iter().any(|x| x == id) {
         ids.iter().filter(|x| *x != id).cloned().collect()
@@ -800,5 +845,14 @@ mod tests {
         let config = json!({"brightnessOn": true, "blDayAt": "07:30", "blDay": 90, "blEveningAt": "18:00", "blEvening": 50, "blNightAt": "00:30", "blNight": 10, "blEye": "night", "blRamp": 30});
         assert_eq!(brightness_schedule(&config), "00:30 10 on\n07:30 90 off\n18:00 50 off\nramp 30\n");
         assert_eq!(brightness_schedule(&json!({})), "");
+    }
+
+    #[test]
+    fn remote_binds_summary_and_json_ignore_defaults_and_unknown_keys() {
+        assert_eq!(remote_binds_summary(&json!({})), "Default");
+        assert_eq!(remote_binds_json(&json!({})), "{}");
+        let cfg = json!({"remoteAppBinds": {"1037": "com.webos.app.hdmi1", "1038": "default", "9999": "ignored"}});
+        assert_eq!(remote_binds_summary(&cfg), "1 remapped");
+        assert_eq!(remote_binds_json(&cfg), "{\"1037\":\"com.webos.app.hdmi1\"}");
     }
 }

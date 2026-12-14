@@ -142,6 +142,8 @@ enum Page {
     Wallpaper,
     Choice(&'static str),
     Text(&'static str),
+    RemoteButtons,
+    RemoteTarget(&'static str),
 }
 
 struct Entry {
@@ -524,6 +526,13 @@ impl SettingsScreen {
                 }
             });
         }
+        if changes.iter().any(|(key, _)| key == "remoteAppBinds") {
+            root::write_remote_binds(&opts::remote_binds_json(&self.config), |written| {
+                if let Err(why) = written {
+                    crate::note!("remote binds: {}", why);
+                }
+            });
+        }
     }
 
     fn changed(&mut self, changes: Vec<(String, Value)>) -> Outcome {
@@ -564,6 +573,40 @@ impl SettingsScreen {
 
     fn inputs(&self) -> Vec<tv::Input> {
         self.live.lock().ok().and_then(|l| l.inputs.clone()).unwrap_or_default()
+    }
+
+    fn remote_targets(&self) -> Vec<(String, String)> {
+        let mut out = vec![(String::new(), "Default".into()), ("disable".into(), "Disable button".into())];
+        for input in self.inputs() {
+            if !out.iter().any(|(id, _)| id == &input.app_id) {
+                out.push((input.app_id, input.label));
+            }
+        }
+        let mut apps: Vec<(String, String)> = self
+            .apps
+            .iter()
+            .filter(|a| !out.iter().any(|(id, _)| id == &a.id))
+            .map(|a| (a.id.clone(), a.title.clone()))
+            .collect();
+        apps.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
+        out.extend(apps);
+        out
+    }
+
+    fn remote_target_label(&self, target: &str) -> String {
+        if target.is_empty() || target == "default" {
+            return "Default".into();
+        }
+        if target == "disable" {
+            return "Disabled".into();
+        }
+        if let Some(input) = self.inputs().into_iter().find(|i| i.app_id == target) {
+            return input.label;
+        }
+        if let Some(app) = self.apps.iter().find(|a| a.id == target) {
+            return app.title.clone();
+        }
+        target.to_string()
     }
 
     fn tab_items(&self, tab: Tab) -> (Vec<Item>, Vec<Item>) {
@@ -692,7 +735,39 @@ impl SettingsScreen {
                     descriptions.insert(at, summary);
                     acts.insert(at, Activate::Push(Page::Wallpaper, 0));
                 }
+                if group == Group::Tv {
+                    let at = list.iter().position(|o| o.id == "unfuck-mute").map_or(0, |i| i + 1);
+                    rows.insert(at, Row { label: "App buttons".into(), value: Some(opts::remote_binds_summary(&self.config)), chevron: true, ticked: None });
+                    descriptions.insert(at, "Remap the dedicated app buttons on your remote (Netflix, Prime Video, Disney+, Rakuten TV, LG Channels, Alexa) to any HDMI input or installed app, or disable them. Requires LG Input Hook.".into());
+                    acts.insert(at, Activate::Push(Page::RemoteButtons, 0));
+                }
                 Some(ListPage { title: title.into(), glyph, rows, descriptions, acts })
+            }
+            Page::RemoteButtons => {
+                let targets = self.remote_targets();
+                let mut rows = Vec::new();
+                let mut descriptions = Vec::new();
+                let mut acts = Vec::new();
+                for &(code, name) in &opts::REMOTE_BUTTONS {
+                    let current = self.config["remoteAppBinds"][code].as_str().unwrap_or("");
+                    let value = self.remote_target_label(current);
+                    let at = targets.iter().position(|(id, _)| id.as_str() == current).unwrap_or(0);
+                    rows.push(Row { label: name.into(), value: Some(value), chevron: true, ticked: None });
+                    descriptions.push(format!("Choose what the {name} button on your remote opens: its default app, an HDMI input, any installed app, or disable it."));
+                    acts.push(Activate::Push(Page::RemoteTarget(code), at));
+                }
+                Some(ListPage { title: "App buttons".into(), glyph: opts::POWER, rows, descriptions, acts })
+            }
+            Page::RemoteTarget(code) => {
+                let name = opts::REMOTE_BUTTONS.iter().find(|(c, _)| *c == code).map_or("App button", |(_, n)| *n);
+                let current = self.config["remoteAppBinds"][code].as_str().unwrap_or("");
+                let targets = self.remote_targets();
+                let rows: Vec<Row> = targets
+                    .iter()
+                    .map(|(id, label)| Row { label: label.clone(), value: None, chevron: false, ticked: Some(id.as_str() == current || (id.is_empty() && current == "default")) })
+                    .collect();
+                let desc = format!("Press OK to map the {name} button to this action. Takes effect immediately via LG Input Hook.");
+                Some(ListPage { title: name.into(), glyph: opts::POWER, descriptions: vec![desc; rows.len()], rows, acts: Vec::new() })
             }
             Page::Choice(id) => {
                 let o = all.iter().find(|o| o.id == id)?;
@@ -912,6 +987,8 @@ impl SettingsScreen {
             "overlay-dock" => "overlayDockOn",
             "bt-reconnect-suppress" if s.bt_reconnect_suppress => "btReconnectSuppressOff",
             "bt-reconnect-suppress" => "btReconnectSuppressOn",
+            "unfuck-mute" if s.unfuck_mute => "unfuckMuteOff",
+            "unfuck-mute" => "unfuckMuteOn",
             "tv-home" if lumen(&s.home) => "nativeOff",
             "tv-power-on" if lumen(&s.power_on) => "powerOnOff",
             "tv-home" => "nativeOn",
@@ -932,7 +1009,7 @@ impl SettingsScreen {
             "privacy-updates" => "updatesOn",
             _ => return Outcome::Stay,
         };
-        if ["tv-home", "tv-power-on", "lg-home", "retire-web", "bt-reconnect-suppress"].contains(&id) || id.starts_with("overlay-") {
+        if ["tv-home", "tv-power-on", "lg-home", "retire-web", "bt-reconnect-suppress", "unfuck-mute"].contains(&id) || id.starts_with("overlay-") {
             tv::run_job(live, id, dir, move |done| root::home_setup(action, done));
         } else {
             tv::run_job(live, id, dir, move |done| root::privacy(action, done));
@@ -1068,7 +1145,7 @@ impl SettingsScreen {
 
     fn hit_with(&mut self, d: Option<&Draw>, x: f32, y: f32, now: u32) -> bool {
         match self.page() {
-            Page::Root | Page::Group(_) | Page::Choice(_) => {
+            Page::Root | Page::Group(_) | Page::Choice(_) | Page::RemoteButtons | Page::RemoteTarget(_) => {
                 if x < ROW_X || x > ROW_X + ROW_W || y < VIEW_TOP || y > VIEW_TOP + VIEW_H {
                     return false;
                 }
@@ -1163,7 +1240,7 @@ impl SettingsScreen {
 
     fn point_with(&mut self, d: Option<&Draw>, x: f32, y: f32, now: u32) -> bool {
         let changed = match self.page() {
-            Page::Root | Page::Group(_) | Page::Choice(_) => {
+            Page::Root | Page::Group(_) | Page::Choice(_) | Page::RemoteButtons | Page::RemoteTarget(_) => {
                 if x < ROW_X || x > ROW_X + ROW_W || y < VIEW_TOP || y > VIEW_TOP + VIEW_H {
                     false
                 } else if let Some(count) = self.list_page().map(|l| l.rows.len()) {
@@ -1313,6 +1390,19 @@ impl SettingsScreen {
             Key::Up if focus > 0 => self.set_focus(focus - 1, now),
             Key::Down if focus < last => self.set_focus(focus + 1, now),
             Key::Ok => {
+                if let Page::RemoteTarget(code) = self.page() {
+                    let targets = self.remote_targets();
+                    let Some((val, _)) = targets.get(focus) else { return Outcome::Stay };
+                    let mut map = self.config["remoteAppBinds"].as_object().cloned().unwrap_or_default();
+                    if val.is_empty() {
+                        map.remove(code);
+                    } else {
+                        map.insert(code.to_string(), json!(val));
+                    }
+                    let out = self.changed(vec![("remoteAppBinds".into(), Value::Object(map))]);
+                    self.pop(now);
+                    return out;
+                }
                 if let Page::Choice(id) = self.page() {
                     let all = self.options();
                     let Some(o) = all.iter().find(|o| o.id == id).cloned() else { return Outcome::Stay };
@@ -1506,6 +1596,8 @@ impl SettingsScreen {
             Page::Grid(Tab::Channels) => "channels".into(),
             Page::Wallpaper => "choose wallpaper".into(),
             Page::Choice(id) | Page::Text(id) => id.to_string(),
+            Page::RemoteButtons => "app buttons".into(),
+            Page::RemoteTarget(code) => format!("remote-{code}"),
         };
         let focused = match self.page() {
             Page::Grid(_) if self.zone == Zone::Button => json!([{"part": "settings__button--focused", "label": if self.reordering { "Done" } else { "Re-order" }}]),
