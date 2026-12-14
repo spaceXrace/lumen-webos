@@ -15,18 +15,18 @@
       "manifestUrl": "https://raw.githubusercontent.com/spaceXrace/lumen-webos/hbc-repo/stable/com.samrenfrew.lumen.native.manifest.json",
       "manifest": {
         "id": "com.samrenfrew.lumen.native",
-        "version": "3.2.1",
+        "version": "3.2.2",
         "type": "native",
         "title": "Lumen Native",
         "appDescription": "Lumen, rewritten as a native app. The home screen so far.",
         "iconUri": "https://raw.githubusercontent.com/spaceXrace/lumen-webos/hbc-repo/stable/com.samrenfrew.lumen.native.png",
         "sourceUrl": "https://github.com/samrenfrew/lumen-webos",
         "rootRequired": true,
-        "ipkUrl": "https://github.com/spaceXrace/lumen-webos/releases/download/v3.2.1/com.samrenfrew.lumen.native_3.2.1_arm.ipk",
+        "ipkUrl": "https://github.com/spaceXrace/lumen-webos/releases/download/v3.2.2/com.samrenfrew.lumen.native_3.2.2_arm.ipk",
         "ipkHash": {
-          "sha256": "14386252f7c509dd876cf6ab311ee0a25dce2957fcd418a555810281ceba396b"
+          "sha256": "96925d2674e9ed7c122eeda948af472db607bdc551952e6ab2581204c0280806"
         },
-        "ipkSize": 1521986
+        "ipkSize": 1526204
       },
       "pool": "main",
       "shortDescription": "Lumen, rewritten as a native app. The home screen so far."
@@ -38,18 +38,18 @@
       "manifestUrl": "https://raw.githubusercontent.com/spaceXrace/lumen-webos/hbc-repo/stable/com.samrenfrew.lumen.native.overlay.manifest.json",
       "manifest": {
         "id": "com.samrenfrew.lumen.native.overlay",
-        "version": "3.2.1",
+        "version": "3.2.2",
         "type": "native",
         "title": "Lumen Overlay",
         "appDescription": "The Guide, Quick Settings and the screensaver over the app you are watching, from Lumen Native.",
         "iconUri": "https://raw.githubusercontent.com/spaceXrace/lumen-webos/hbc-repo/stable/com.samrenfrew.lumen.native.overlay.png",
         "sourceUrl": "https://github.com/samrenfrew/lumen-webos",
         "rootRequired": true,
-        "ipkUrl": "https://github.com/spaceXrace/lumen-webos/releases/download/v3.2.1/com.samrenfrew.lumen.native.overlay_3.2.1_arm.ipk",
+        "ipkUrl": "https://github.com/spaceXrace/lumen-webos/releases/download/v3.2.2/com.samrenfrew.lumen.native.overlay_3.2.2_arm.ipk",
         "ipkHash": {
-          "sha256": "ee4ac37d8b47b1962b0aa4c71f276c5bbb2d87eaac11d0f457ced8b37d8d7296"
+          "sha256": "bd43a43f33e36d2bcd62553c17bce6946bd72c6adb0cef251b4b13c4aa2854cf"
         },
-        "ipkSize": 1412238
+        "ipkSize": 1415308
       },
       "pool": "main",
       "shortDescription": "The Guide, Quick Settings and the screensaver over the app you are watching, from Lumen Native."
