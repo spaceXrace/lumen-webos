@@ -1421,7 +1421,7 @@ impl App {
             return self.home.moving(now);
         }
         if self.side.is_some() {
-            return self.panel.as_ref().is_some_and(|p| p.moving(now)) || self.home.toast_showing(now);
+            return self.panel.as_ref().is_some_and(|p| p.moving(now)) || self.home.toast_showing();
         }
         if let Some(screen) = &self.screen {
             return screen.moving(now) || self.home.toast_showing();
