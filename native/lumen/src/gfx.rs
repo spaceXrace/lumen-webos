@@ -229,6 +229,12 @@ impl Gfx {
         t.tex = 0;
     }
 
+    pub fn drop_tex(&self, tex: Tex) {
+        if tex.tex != 0 {
+            unsafe { glDeleteTextures(1, &tex.tex) }
+        }
+    }
+
     pub fn free_all(&self, pictures: Vec<Tex>) {
         for mut picture in pictures {
             self.free(&mut picture);

@@ -63,6 +63,11 @@ INPUT_BANNER_SRC="/usr/palm/applications/com.webos.app.inputcommon/qml/UserInter
 INPUT_BANNER_COPY="$HH/input-banner/InputBanner.qml"
 INPUT_BANNER_STOCK="$HH/input-banner/InputBanner.stock.qml"
 INPUT_BANNER_OLD="/usr/palm/applications/com.webos.app.inputcommon/qml/Interfaces/InputBannerInterfaces/InputBannerController.qml"
+BANNER_MOUNT_STAMP=/tmp/homehook-banner-mounted
+STALE_INPUTS=/tmp/homehook-stale-inputs
+STALE_REREAD=/tmp/homehook-stale-reread
+EXT_INPUT_APPS="com.webos.app.hdmi1 com.webos.app.hdmi2 com.webos.app.hdmi3 com.webos.app.hdmi4 com.webos.app.externalinput.av1 com.webos.app.externalinput.av2 com.webos.app.externalinput.component"
+HDMI_SPLASH_DIR="$HH/hdmi-splash"
 SAVER=com.samrenfrew.lumen.native.saver   # or Lumen Overlay when installed, which is the screensaver when launched with no mode
 SAVER_MAIN=lumen-saver
 [ -d "$APPS/com.samrenfrew.lumen.native.overlay" ] && SAVER=com.samrenfrew.lumen.native.overlay && SAVER_MAIN=lumen-overlay
@@ -95,6 +100,10 @@ log () { echo "$(date +%T) home-setup: $*" >> "$LOG"; }
 say () { echo "$*"; log "$*"; }
 sum () { md5sum "$1" 2>/dev/null | cut -d ' ' -f 1; }
 installed () { [ -f "$APPS/$1/appinfo.json" ]; }
+queue_unique () {
+  [ -f "$1" ] && grep -qxF "$2" "$1" 2>/dev/null && return 0
+  printf '%s\n' "$2" >> "$1"
+}
 
 # the Lumen build to point at: $1 if given (must be one of ME), else the stable build if installed, else the dev build
 target () {
@@ -681,8 +690,17 @@ do_guard () {
       { [ -f "$TAKEOVER" ] || mounted; } && native_off
       { [ -f "$SAVER_FLAG" ] || saver_mounted; } && saver_off
       input_banner_mounted && input_banner_off
+      hdmi_splash_mounted && hdmi_splash_off
       return 0
     fi
+  fi
+  # HDMI mounts go up before the slow Home / screensaver loops, so a source is already covered when the TV settles at boot
+  if installed "$OVERLAY" && [ ! -f "$HH/overlay-banner-off" ]; then
+    input_banner_on >/dev/null 2>&1 || log "guard: input banner mount could not be put back"
+    hdmi_splash_on >/dev/null 2>&1 || log "guard: hdmi splash mount could not be put back"
+  else
+    input_banner_mounted && input_banner_off >/dev/null 2>&1
+    hdmi_splash_mounted && hdmi_splash_off >/dev/null 2>&1
   fi
   # the mount does not outlive a restart: put the takeover back once the app manager answers for LG Home (about 20 s into a boot)
   if [ -f "$TAKEOVER" ] && ! mounted; then
@@ -725,11 +743,6 @@ do_guard () {
   fi
   if [ -f "$BT_RECONNECT_FLAG" ]; then clear_bt_last_soundout; fi
   if [ -f "$UNFUCK_MUTE_FLAG" ] || [ -f "$REMOTE_BINDS" ]; then sync_remote_binds >/dev/null 2>&1; fi
-  if installed "$OVERLAY" && [ ! -f "$HH/overlay-banner-off" ]; then
-    input_banner_on >/dev/null 2>&1 || log "guard: input banner mount could not be put back"
-  elif input_banner_mounted; then
-    input_banner_off >/dev/null 2>&1
-  fi
 }
 
 web_named () { case " $WEB " in *" $1 "*) [ -n "$1" ] ;; *) false ;; esac; }
@@ -799,11 +812,17 @@ if idx < 0:
 line_start = s.rfind('\n', 0, idx) + 1
 ind = re.match(r'[ \t]*', s[line_start:idx]).group(0)
 block = '\n'.join([
-    ind + 'opacity: (!interfaces[C.NAME_INBANNER] || interfaces[C.NAME_INBANNER].isLaunchingBanner || !interfaces[C.NAME_INBANNER].isViewVisible) ? 0 : 1',
+    ind + 'property string lumenLastKey: ""',
+    ind + 'property double lumenLastMs: 0',
+    ind + 'function lumenIsReplaced (b) {',
+    ind + '    return !!(b && (b.isLaunchingBanner || b.isZappingBanner));',
+    ind + '}',
+    ind + 'opacity: (!interfaces[C.NAME_INBANNER] || lumenIsReplaced(interfaces[C.NAME_INBANNER]) || !interfaces[C.NAME_INBANNER].isViewVisible) ? 0 : 1',
     ind + 'Component.onCompleted: lumenReplaceBanner()',
     ind + 'Connections {',
     ind + '    target: interfaces[C.NAME_INBANNER]',
     ind + '    onIsLaunchingBannerChanged: lumenReplaceBanner();',
+    ind + '    onIsZappingBannerChanged: lumenReplaceBanner();',
     ind + '    onIsViewVisibleChanged: lumenReplaceBanner();',
     ind + '}',
     ind + 'Timer {',
@@ -812,14 +831,14 @@ block = '\n'.join([
     ind + '    repeat: false',
     ind + '    onTriggered: {',
     ind + '        let b = interfaces[C.NAME_INBANNER];',
-    ind + '        if (b && b.isLaunchingBanner) {',
+    ind + '        if (lumenIsReplaced(b)) {',
     ind + '            b.hide();',
     ind + '        }',
     ind + '    }',
     ind + '}',
     ind + 'function lumenReplaceBanner () {',
     ind + '    let b = interfaces[C.NAME_INBANNER];',
-    ind + '    if (!b || !b.isLaunchingBanner || !b.isViewVisible) {',
+    ind + '    if (!b || !lumenIsReplaced(b) || !b.isViewVisible) {',
     ind + '        return;',
     ind + '    }',
     ind + '    if (!lumenHideTimer.running) {',
@@ -827,15 +846,22 @@ block = '\n'.join([
     ind + '        let label = (ext && ext._inputLabel) ? ext._inputLabel : "";',
     ind + '        let dev = (ext && ext.getDeviceName) ? ext.getDeviceName() : "";',
     ind + '        let text = (label && label !== "") ? label : dev;',
-    ind + '        if (text && text !== "" && interfaces[C.NAME_COMMON]) {',
-    ind + '            interfaces[C.NAME_COMMON].launchApp({',
-    ind + '                "id": "com.samrenfrew.lumen.native.overlay",',
-    ind + '                "params": {',
-    ind + '                    "mode": "banner",',
-    ind + '                    "label": text,',
-    ind + '                    "appId": systemProperties.appId',
-    ind + '                }',
-    ind + '            });',
+    ind + '        let appId = systemProperties.appId;',
+    ind + '        let key = appId + "|" + text;',
+    ind + '        let nowMs = Date.now();',
+    ind + '        if (!(key === lumenLastKey && (nowMs - lumenLastMs) < 350)) {',
+    ind + '            lumenLastKey = key;',
+    ind + '            lumenLastMs = nowMs;',
+    ind + '            if (text && text !== "" && interfaces[C.NAME_COMMON]) {',
+    ind + '                interfaces[C.NAME_COMMON].launchApp({',
+    ind + '                    "id": "com.samrenfrew.lumen.native.overlay",',
+    ind + '                    "params": {',
+    ind + '                        "mode": "banner",',
+    ind + '                        "label": text,',
+    ind + '                        "appId": appId',
+    ind + '                    }',
+    ind + '                });',
+    ind + '            }',
     ind + '        }',
     ind + '        lumenHideTimer.restart();',
     ind + '    }',
@@ -866,11 +892,17 @@ if (idx < 0) { console.error('input-banner: lastFocusButton anchor not found'); 
 let lineStart = s.lastIndexOf('\n', idx - 1) + 1;
 let ind = (s.slice(lineStart, idx).match(/^[ \t]*/) || [''])[0];
 let block = [
-  'opacity: (!interfaces[C.NAME_INBANNER] || interfaces[C.NAME_INBANNER].isLaunchingBanner || !interfaces[C.NAME_INBANNER].isViewVisible) ? 0 : 1',
+  'property string lumenLastKey: ""',
+  'property double lumenLastMs: 0',
+  'function lumenIsReplaced (b) {',
+  '    return !!(b && (b.isLaunchingBanner || b.isZappingBanner));',
+  '}',
+  'opacity: (!interfaces[C.NAME_INBANNER] || lumenIsReplaced(interfaces[C.NAME_INBANNER]) || !interfaces[C.NAME_INBANNER].isViewVisible) ? 0 : 1',
   'Component.onCompleted: lumenReplaceBanner()',
   'Connections {',
   '    target: interfaces[C.NAME_INBANNER]',
   '    onIsLaunchingBannerChanged: lumenReplaceBanner();',
+  '    onIsZappingBannerChanged: lumenReplaceBanner();',
   '    onIsViewVisibleChanged: lumenReplaceBanner();',
   '}',
   'Timer {',
@@ -879,14 +911,14 @@ let block = [
   '    repeat: false',
   '    onTriggered: {',
   '        let b = interfaces[C.NAME_INBANNER];',
-  '        if (b && b.isLaunchingBanner) {',
+  '        if (lumenIsReplaced(b)) {',
   '            b.hide();',
   '        }',
   '    }',
   '}',
   'function lumenReplaceBanner () {',
   '    let b = interfaces[C.NAME_INBANNER];',
-  '    if (!b || !b.isLaunchingBanner || !b.isViewVisible) {',
+  '    if (!b || !lumenIsReplaced(b) || !b.isViewVisible) {',
   '        return;',
   '    }',
   '    if (!lumenHideTimer.running) {',
@@ -894,15 +926,22 @@ let block = [
   '        let label = (ext && ext._inputLabel) ? ext._inputLabel : "";',
   '        let dev = (ext && ext.getDeviceName) ? ext.getDeviceName() : "";',
   '        let text = (label && label !== "") ? label : dev;',
-  '        if (text && text !== "" && interfaces[C.NAME_COMMON]) {',
-  '            interfaces[C.NAME_COMMON].launchApp({',
-  '                "id": "com.samrenfrew.lumen.native.overlay",',
-  '                "params": {',
-  '                    "mode": "banner",',
-  '                    "label": text,',
-  '                    "appId": systemProperties.appId',
-  '                }',
-  '            });',
+  '        let appId = systemProperties.appId;',
+  '        let key = appId + "|" + text;',
+  '        let nowMs = Date.now();',
+  '        if (!(key === lumenLastKey && (nowMs - lumenLastMs) < 350)) {',
+  '            lumenLastKey = key;',
+  '            lumenLastMs = nowMs;',
+  '            if (text && text !== "" && interfaces[C.NAME_COMMON]) {',
+  '                interfaces[C.NAME_COMMON].launchApp({',
+  '                    "id": "com.samrenfrew.lumen.native.overlay",',
+  '                    "params": {',
+  '                        "mode": "banner",',
+  '                        "label": text,',
+  '                        "appId": appId',
+  '                    }',
+  '                });',
+  '            }',
   '        }',
   '        lumenHideTimer.restart();',
   '    }',
@@ -939,10 +978,33 @@ JS
 }
 
 input_banner_reload_bg () {
-  fg=$($LUNA -n 1 luna://com.webos.applicationManager/getForegroundAppInfo '{}' 2>/dev/null | sed -n 's/.*"appId":"\([^"]*\)".*/\1/p')
-  for id in com.webos.app.hdmi1 com.webos.app.hdmi2 com.webos.app.hdmi3 com.webos.app.hdmi4 com.webos.app.externalinput.av1 com.webos.app.externalinput.av2 com.webos.app.externalinput.component; do
-    [ "$fg" = "$id" ] && continue
-    $LUNA -n 1 luna://com.webos.applicationManager/closeByAppId "{\"id\":\"$id\"}" >/dev/null 2>&1
+  fg=$(foreground)
+  for id in $EXT_INPUT_APPS; do
+    if [ "$id" = "$fg" ]; then
+      queue_unique "$STALE_INPUTS" "$id"
+    else
+      $LUNA -n 1 luna://com.webos.applicationManager/closeByAppId "{\"id\":\"$id\"}" >/dev/null 2>&1
+    fi
+  done
+}
+
+# Stops stale boot-time foreground HDMI processes: any input process older than the current banner mount is replaced or closed
+input_banner_check_stale () {
+  [ -f "$BANNER_MOUNT_STAMP" ] || return 0
+  fg=$(foreground)
+  for c in /proc/[0-9]*/cgroup; do
+    [ -r "$c" ] || continue
+    id=$(grep -oE 'com\.webos\.app\.(hdmi[0-9A-Za-z._-]*|externalinput\.[0-9A-Za-z._-]*)' "$c" 2>/dev/null | head -n 1)
+    [ -n "$id" ] || continue
+    pid=${c#/proc/}
+    pid=${pid%/cgroup}
+    [ -d "/proc/$pid" ] || continue
+    [ "$BANNER_MOUNT_STAMP" -nt "/proc/$pid" ] || continue
+    if [ "$id" = "$fg" ]; then
+      queue_unique "$STALE_INPUTS" "$id"
+    else
+      $LUNA -n 1 luna://com.webos.applicationManager/closeByAppId "{\"id\":\"$id\"}" >/dev/null 2>&1
+    fi
   done
 }
 
@@ -957,10 +1019,126 @@ input_banner_on () {
   if [ "$was_mounted" = 0 ]; then
     mount --bind "$INPUT_BANNER_COPY" "$INPUT_BANNER_SRC" || { say "input-banner: mount failed"; return 1; }
   fi
+  if [ "$was_mounted" = 0 ] || [ "${INPUT_BANNER_CHANGED:-0}" = 1 ] || [ ! -f "$BANNER_MOUNT_STAMP" ]; then
+    touch "$BANNER_MOUNT_STAMP"
+  fi
   if [ "$was_mounted" = 0 ] || [ "${INPUT_BANNER_CHANGED:-0}" = 1 ]; then
     input_banner_reload_bg
   fi
+  input_banner_check_stale
   say "input-banner: on"
+}
+
+# ---- Zero grey HDMI splash: bind-mount black, splash-free appinfo over each external input app ----
+
+hdmi_splash_mounted_one () {
+  [ -f "/usr/palm/applications/$1/appinfo.json" ] && [ -f "$HDMI_SPLASH_DIR/$1.json" ] \
+    && [ "$(stat -c %d:%i "/usr/palm/applications/$1/appinfo.json" 2>/dev/null)" = "$(stat -c %d:%i "$HDMI_SPLASH_DIR/$1.json" 2>/dev/null)" ]
+}
+
+hdmi_splash_mounted () {
+  for id in $EXT_INPUT_APPS; do hdmi_splash_mounted_one "$id" && return 0; done
+  return 1
+}
+
+hdmi_splash_write_one () {
+  id="$1"
+  src="/usr/palm/applications/$id/appinfo.json"
+  [ -f "$src" ] || return 0
+  mkdir -p "$HDMI_SPLASH_DIR" || return 1
+  stock="$HDMI_SPLASH_DIR/$id.stock.json"
+  dst="$HDMI_SPLASH_DIR/$id.json"
+  if ! hdmi_splash_mounted_one "$id" && [ ! -f "$stock" ]; then
+    cp -f "$src" "$stock" || return 1
+    chmod 644 "$stock" 2>/dev/null
+  fi
+  [ -f "$stock" ] || return 1
+  tmp="$dst.tmp"
+  if command -v python3 >/dev/null 2>&1; then
+    python3 - "$stock" "$tmp" <<'PY' 2>>"$LOG"
+import json, sys
+src, dst = sys.argv[1], sys.argv[2]
+with open(src, encoding='utf-8') as f:
+    d = json.load(f)
+d['noSplashOnLaunch'] = True
+d['spinnerOnLaunch'] = False
+d['splashColor'] = '#000000'
+d['bgColor'] = '#000000'
+with open(dst, 'w', encoding='utf-8') as f:
+    json.dump(d, f, indent=2)
+    f.write('\n')
+PY
+  elif command -v node >/dev/null 2>&1; then
+    node - "$stock" "$tmp" <<'JS' 2>>"$LOG"
+const fs = require('fs');
+const [src, dst] = process.argv.slice(2);
+const d = JSON.parse(fs.readFileSync(src, 'utf8'));
+d.noSplashOnLaunch = true;
+d.spinnerOnLaunch = false;
+d.splashColor = '#000000';
+d.bgColor = '#000000';
+fs.writeFileSync(dst, JSON.stringify(d, null, 2) + '\n');
+JS
+  else
+    log "hdmi-splash: failed (no python3 or node)"
+    return 1
+  fi
+  [ -f "$tmp" ] || return 1
+  chmod 644 "$tmp" 2>/dev/null
+  if [ -f "$dst" ] && cmp -s "$tmp" "$dst"; then
+    rm -f "$tmp"
+    return 0
+  fi
+  if hdmi_splash_mounted_one "$id"; then
+    cat "$tmp" > "$dst"
+    rm -f "$tmp"
+  else
+    mv -f "$tmp" "$dst" || { rm -f "$tmp"; return 1; }
+  fi
+  HDMI_SPLASH_CHANGED=1
+}
+
+hdmi_splash_on () {
+  fg=$(foreground)
+  any=0
+  for id in $EXT_INPUT_APPS; do
+    [ -f "/usr/palm/applications/$id/appinfo.json" ] || continue
+    was_mounted=0; hdmi_splash_mounted_one "$id" && was_mounted=1
+    HDMI_SPLASH_CHANGED=0
+    hdmi_splash_write_one "$id" || { log "hdmi-splash: could not write $id"; continue; }
+    changed="$HDMI_SPLASH_CHANGED"
+    if [ "$was_mounted" = 0 ]; then
+      mount --bind "$HDMI_SPLASH_DIR/$id.json" "/usr/palm/applications/$id/appinfo.json" || { log "hdmi-splash: mount failed for $id"; continue; }
+    fi
+    if [ "$was_mounted" = 0 ] || [ "$changed" = 1 ]; then
+      any=1
+      if [ "$id" = "$fg" ]; then
+        queue_unique "$STALE_REREAD" "$id"
+      else
+        reread "$id"
+      fi
+    fi
+  done
+  [ "$any" = 1 ] && say "hdmi-splash: on"
+  return 0
+}
+
+hdmi_splash_off () {
+  fg=$(foreground)
+  any=0
+  for id in $EXT_INPUT_APPS; do
+    if hdmi_splash_mounted_one "$id"; then
+      umount "/usr/palm/applications/$id/appinfo.json" 2>/dev/null || umount -l "/usr/palm/applications/$id/appinfo.json" 2>/dev/null
+      any=1
+      if [ "$id" = "$fg" ]; then
+        queue_unique "$STALE_REREAD" "$id"
+      else
+        reread "$id"
+      fi
+    fi
+  done
+  [ "$any" = 1 ] && say "hdmi-splash: off"
+  return 0
 }
 
 input_banner_off () {
@@ -982,11 +1160,11 @@ overlay_feature () {
   case "$2" in
     on)
       rm -f "$HH/overlay-$1-off"
-      [ "$1" = banner ] && { input_banner_on || return 1; }
+      [ "$1" = banner ] && { input_banner_on || return 1; hdmi_splash_on; sync_remote_binds; }
       ;;
     off)
       touch "$HH/overlay-$1-off"
-      [ "$1" = banner ] && input_banner_off
+      [ "$1" = banner ] && { input_banner_off; hdmi_splash_off; sync_remote_binds; }
       ;;
     *) echo "usage: overlay guide|quick|saver|dock|banner on|off"; return 2 ;;
   esac
@@ -1052,10 +1230,13 @@ sync_remote_binds () {
   fi
   mkdir -p "$(dirname "$kb")" 2>/dev/null
   unfuck=0; [ -f "$UNFUCK_MUTE_FLAG" ] && unfuck=1
+  USE_SWITCH=0
+  if installed "$OVERLAY" && [ ! -f "$HH/overlay-banner-off" ]; then USE_SWITCH=1; fi
   if command -v python3 >/dev/null 2>&1; then
-    python3 - "$kb" "$REMOTE_BINDS" "$unfuck" "$MUTE_SCRIPT" "$nomute" <<'PY' 2>>"$LOG"
+    python3 - "$kb" "$REMOTE_BINDS" "$unfuck" "$MUTE_SCRIPT" "$nomute" "$USE_SWITCH" <<'PY' 2>>"$LOG"
 import json, os, re, sys
 kb_path, rb_path, unfuck, mute_sh, nomute = sys.argv[1], sys.argv[2], sys.argv[3] == '1', sys.argv[4], sys.argv[5] == '1'
+use_switch = sys.argv[6] == '1'
 APP_KEYS = ('1037', '1038', '1042', '1044', '1043', '1086')
 try:
     with open(kb_path) as f: binds = json.load(f)
@@ -1090,7 +1271,11 @@ for k in APP_KEYS:
     if t == 'disable':
         want[k] = {'action': 'ignore'}
     elif isinstance(t, str) and re.match(r'^[A-Za-z0-9._-]+$', t) and t != 'default':
-        want[k] = {'action': 'launch', 'id': t}
+        is_source = t.startswith('com.webos.app.hdmi') or t.startswith('com.webos.app.externalinput.') or t == 'com.webos.app.livetv'
+        if use_switch and is_source:
+            want[k] = {'action': 'launch', 'id': 'com.samrenfrew.lumen.native.overlay', 'params': {'mode': 'switch', 'target': t}}
+        else:
+            want[k] = {'action': 'launch', 'id': t}
     else:
         want.pop(k, None)
 if want != binds or not os.path.exists(kb_path):
@@ -1102,7 +1287,7 @@ PY
   elif command -v node >/dev/null 2>&1; then
     node -e '
       var fs = require("fs");
-      var kbPath = process.argv[1], rbPath = process.argv[2], unfuck = process.argv[3] === "1", muteSh = process.argv[4], nomute = process.argv[5] === "1";
+      var kbPath = process.argv[1], rbPath = process.argv[2], unfuck = process.argv[3] === "1", muteSh = process.argv[4], nomute = process.argv[5] === "1", useSwitch = process.argv[6] === "1";
       var APP_KEYS = ["1037", "1038", "1042", "1044", "1043", "1086"];
       var binds = {};
       try { var parsed = JSON.parse(fs.readFileSync(kbPath, "utf8")); if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) binds = parsed; } catch (e) {}
@@ -1128,7 +1313,9 @@ PY
         if (t === "disable") {
           want[k] = { action: "ignore" };
         } else if (typeof t === "string" && /^[A-Za-z0-9._-]+$/.test(t) && t !== "default") {
-          want[k] = { action: "launch", id: t };
+          var isSource = t.indexOf("com.webos.app.hdmi") === 0 || t.indexOf("com.webos.app.externalinput.") === 0 || t === "com.webos.app.livetv";
+          if (useSwitch && isSource) want[k] = { action: "launch", id: "com.samrenfrew.lumen.native.overlay", params: { mode: "switch", target: t } };
+          else want[k] = { action: "launch", id: t };
         } else {
           delete want[k];
         }
@@ -1137,7 +1324,7 @@ PY
         fs.writeFileSync(kbPath + ".tmp", JSON.stringify(want, null, 2) + "\n");
         fs.renameSync(kbPath + ".tmp", kbPath);
       }
-    ' "$kb" "$REMOTE_BINDS" "$unfuck" "$MUTE_SCRIPT" "$nomute" 2>>"$LOG"
+    ' "$kb" "$REMOTE_BINDS" "$unfuck" "$MUTE_SCRIPT" "$nomute" "$USE_SWITCH" 2>>"$LOG"
   else
     say "remote-binds: failed (no python3 or node)"
     return 1
@@ -1186,6 +1373,9 @@ case "$1" in
   shield-pointer) case "$2" in on) shield_pointer_on ;; off) shield_pointer_off ;; reconnect) shield_pointer_reconnect ;; *) echo "usage: shield-pointer on|off|reconnect"; exit 2 ;; esac ;;
   lg-home) lg_home ;;
   lg-home-return) lg_home_return ;;
+  reread-input) case "$2" in com.webos.app.hdmi*|com.webos.app.externalinput.*) reread "$2" ;; *) echo "usage: reread-input com.webos.app.hdmi* | com.webos.app.externalinput.*"; exit 2 ;; esac ;;
+  hdmi-splash-on) hdmi_splash_on ;;
+  hdmi-splash-off) hdmi_splash_off ;;
   guard) do_guard ;;
   *) sed -n '2,34p' "$0"; exit 2 ;;
 esac

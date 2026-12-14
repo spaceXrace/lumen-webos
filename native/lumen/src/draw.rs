@@ -31,6 +31,7 @@ pub struct Programs {
     pub spin: Program,
     pub hover_glow: Program,
     pub slider: Program,
+    pub aperture: Program,
 }
 
 #[derive(Clone, Copy)]
@@ -186,6 +187,7 @@ impl Draw {
             spin: Program::new("spin", shaders::SPIN_FRAGMENT),
             hover_glow: Program::new("hover glow", shaders::HOVER_GLOW_FRAGMENT),
             slider: Program::new("slider", shaders::SLIDER_FRAGMENT),
+            aperture: Program::new("aperture", shaders::APERTURE_FRAGMENT),
         };
         let compiled = began.elapsed().as_millis();
         let fonts = Fonts::new(app_dir);
@@ -365,6 +367,15 @@ impl Draw {
         p.set1(c"u_radius", radius);
         p.set4(c"u_ink", ink[0], ink[1], ink[2], ink[3]);
         self.gfx.quad(p, x, y, w, h);
+    }
+
+    pub fn aperture_veil(&self, alpha: f32, open: f32, soft: f32) {
+        let p = &self.p.aperture;
+        p.activate();
+        p.set1(c"u_alpha", alpha);
+        p.set1(c"u_open", open);
+        p.set1(c"u_soft", soft);
+        self.gfx.quad(p, 0.0, 0.0, DESIGN_W, DESIGN_H);
     }
 
     pub fn cursor_uniform(&self) -> [f32; 3] {

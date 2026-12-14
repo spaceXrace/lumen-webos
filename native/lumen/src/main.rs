@@ -37,6 +37,7 @@ mod shaders;
 mod store;
 mod text;
 mod tile_motion;
+mod transition;
 mod tvcontrols;
 mod thumbs;
 mod util;
@@ -46,7 +47,7 @@ mod weather;
 
 use draw::{decoded, Decoded, Draw};
 use ffi::*;
-use gfx::{DESIGN_H, DESIGN_W};
+use gfx::{Tex, DESIGN_H, DESIGN_W};
 use home::{Action, Home, Key, Shown};
 use look::Look;
 use serde_json::{json, Value};
@@ -117,6 +118,10 @@ pub struct App {
     live: live::Live,
     over_live_tv: bool,
     side: Option<side_apps::Side>,
+    home_launch: Option<transition::HomeLaunch>,
+    home_arrive: Option<transition::HomeArrive>,
+    switch_veil: Option<transition::SwitchVeil>,
+    skip_home_arrive: bool,
     quit_at: Option<u32>,
     dock_exit_waiting: Option<home::DockExit>,
     settings: Settings,
@@ -503,7 +508,7 @@ impl App {
         match action {
             Action::Open(id) if id == apps::SETTINGS_TILE => self.open_settings(),
             Action::Open(id) if id == apps::INPUTS_TILE => self.open_panel(control_center::Kind::Inputs(self.settings.source_ids.clone())),
-            Action::Open(id) => self.open(id),
+            Action::Open(id) => self.open_from_home(id),
             Action::Guide => self.open_guide(self.settings.guide_full),
             Action::Channel(id) => self.watch(id),
             Action::Top("controls") => self.open_panel(control_center::Kind::Controls),
@@ -779,6 +784,25 @@ impl App {
                 self.home.go_to_bar(&self.draw, ticks());
             }
             control_center::Outcome::Open(id) => {
+                let now = ticks();
+                let panel_input = self.panel.as_ref().and_then(|p| p.focused_input_origin(now));
+                if self.side == Some(side_apps::Side::Quick) && transition::is_source_app(&id) {
+                    let label = panel_input.map(|(_, label)| label).unwrap_or_default();
+                    self.panel = None;
+                    self.start_switch_in_place(id, label);
+                    return;
+                }
+                if self.side.is_none() {
+                    let layer = self.capture_current(now);
+                    let (origin, label) = match panel_input {
+                        Some((origin, label)) => (origin, label),
+                        None => (self.home.focused_origin(now).unwrap_or_else(transition::Origin::center), self.home.label_for(&id).unwrap_or_default()),
+                    };
+                    self.panel = None;
+                    self.start_home_launch(id, origin, label, Some(layer));
+                    self.restore_cursor();
+                    return;
+                }
                 self.panel = None;
                 self.open(id);
             }
@@ -819,6 +843,77 @@ impl App {
                 post(|app| app.home.toast("The app did not open", true, ticks()));
             }
         });
+    }
+
+    fn capture_current(&mut self, now: u32) -> Tex {
+        let layer = self.draw.gfx.blank(DESIGN_W as i32, DESIGN_H as i32);
+        self.draw.gfx.screen_is(Some(layer));
+        let covered = self.guide.is_some() || self.screen.is_some();
+        if covered && self.curtain.is_none() {
+            self.draw_cover(now);
+        } else {
+            self.draw_home(now);
+        }
+        self.draw.gfx.screen_is(None);
+        layer
+    }
+
+    fn start_home_launch(&mut self, id: String, origin: transition::Origin, label: String, layer: Option<Tex>) {
+        let now = ticks();
+        self.cancel_home_arrive();
+        if let Some(mut old) = self.home_launch.take() {
+            old.cleanup(&self.draw);
+        }
+        let reduce_motion = self.settings.reduce_motion;
+        let mut launch = transition::HomeLaunch::new(id, label, origin, reduce_motion, now);
+        if let Some(layer) = layer {
+            launch.set_layer(layer);
+        }
+        self.home_launch = Some(launch);
+        self.redraw = true;
+    }
+
+    fn open_from_home(&mut self, id: String) {
+        let now = ticks();
+        let origin = self.home.focused_origin(now).unwrap_or_else(transition::Origin::center);
+        let label = self.home.label_for(&id).unwrap_or_default();
+        let layer = self.capture_current(now);
+        self.start_home_launch(id, origin, label, Some(layer));
+    }
+
+    fn cleanup_home_transitions(&mut self) {
+        if let Some(mut launch) = self.home_launch.take() {
+            launch.cleanup(&self.draw);
+        }
+        if let Some(mut arrive) = self.home_arrive.take() {
+            arrive.cleanup(&self.draw);
+        }
+    }
+
+    fn cancel_home_arrive(&mut self) {
+        if let Some(mut arrive) = self.home_arrive.take() {
+            arrive.cleanup(&self.draw);
+            self.redraw = true;
+        }
+    }
+
+    pub(crate) fn tick_transitions(&mut self, now: u32) {
+        if let Some(launch) = self.home_launch.as_mut() {
+            launch.tick(now);
+        }
+        if self.home_launch.as_ref().is_some_and(transition::HomeLaunch::cancelled) {
+            if let Some(mut launch) = self.home_launch.take() {
+                note!("home launch {}: cancelled", launch.target);
+                launch.cleanup(&self.draw);
+            }
+            self.redraw = true;
+        }
+        if self.home_arrive.as_ref().is_some_and(|arrive| arrive.finished(now)) {
+            if let Some(mut arrive) = self.home_arrive.take() {
+                arrive.cleanup(&self.draw);
+            }
+        }
+        self.tick_switch(now);
     }
 
     fn refresh_launch_points(&mut self) {
@@ -907,7 +1002,19 @@ impl App {
             self.draw.pointer = None;
             self.redraw = true;
         }
-        if self.quit_at.is_some() || self.side == Some(side_apps::Side::Banner) {
+        if self.home_arrive.is_some() {
+            self.cancel_home_arrive();
+        }
+        if self.home_launch.is_some() {
+            if key == Key::Back && self.home_launch.as_ref().is_some_and(|launch| !launch.launched && !launch.overlay_requested) {
+                if let Some(mut launch) = self.home_launch.take() {
+                    launch.cleanup(&self.draw);
+                }
+                self.redraw = true;
+            }
+            return;
+        }
+        if self.quit_at.is_some() || matches!(self.side, Some(side_apps::Side::Banner) | Some(side_apps::Side::Switch)) {
             return;
         }
         if self.saver.is_some() {
@@ -984,7 +1091,13 @@ impl App {
     fn pointer_moved(&mut self, x: i32, y: i32) {
         let now = ticks();
         self.touched_at = now;
-        if self.hidden || self.quit_at.is_some() || self.saver.is_some() || self.saver_at.is_some() || self.side == Some(side_apps::Side::Banner) {
+        if self.home_arrive.is_some() {
+            self.cancel_home_arrive();
+        }
+        if self.home_launch.is_some() {
+            return;
+        }
+        if self.hidden || self.quit_at.is_some() || self.saver.is_some() || self.saver_at.is_some() || matches!(self.side, Some(side_apps::Side::Banner) | Some(side_apps::Side::Switch)) {
             return;
         }
         let (dx, dy) = self.design_point(x, y);
@@ -1037,7 +1150,13 @@ impl App {
     fn pointer_down(&mut self, x: i32, y: i32) {
         let now = ticks();
         self.touched_at = now;
-        if self.hidden || self.quit_at.is_some() || self.saver_at.is_some() || self.side == Some(side_apps::Side::Banner) {
+        if self.home_arrive.is_some() {
+            self.cancel_home_arrive();
+        }
+        if self.home_launch.is_some() {
+            return;
+        }
+        if self.hidden || self.quit_at.is_some() || self.saver_at.is_some() || matches!(self.side, Some(side_apps::Side::Banner) | Some(side_apps::Side::Switch)) {
             return;
         }
         if self.saver.is_some() {
@@ -1112,7 +1231,13 @@ impl App {
         let now = ticks();
         self.touched_at = now;
         self.panel_release_ok = false;
-        if y == 0 || self.hidden || self.quit_at.is_some() || self.saver_at.is_some() || self.side == Some(side_apps::Side::Banner) {
+        if self.home_arrive.is_some() {
+            self.cancel_home_arrive();
+        }
+        if self.home_launch.is_some() {
+            return;
+        }
+        if y == 0 || self.hidden || self.quit_at.is_some() || self.saver_at.is_some() || matches!(self.side, Some(side_apps::Side::Banner) | Some(side_apps::Side::Switch)) {
             return;
         }
         if let Some(screen) = self.screen.as_mut() {
@@ -1151,7 +1276,13 @@ impl App {
     }
 
     fn ok_down(&mut self) {
-        if self.held_since.is_some() || self.panel_release_ok || self.side == Some(side_apps::Side::Banner) {
+        if self.home_arrive.is_some() {
+            self.cancel_home_arrive();
+        }
+        if self.home_launch.is_some() {
+            return;
+        }
+        if self.held_since.is_some() || self.panel_release_ok || matches!(self.side, Some(side_apps::Side::Banner) | Some(side_apps::Side::Switch)) {
             return;
         }
         if self.panel_waits_for_ok_release() {
@@ -1171,6 +1302,9 @@ impl App {
     }
 
     fn ok_up(&mut self) {
+        if self.home_launch.is_some() {
+            return;
+        }
         if std::mem::take(&mut self.panel_release_ok) {
             if self.panel_waits_for_ok_release() {
                 self.key(Key::Ok);
@@ -1223,6 +1357,11 @@ impl App {
         let came_forward = SHELL_FULL_SCREEN;
         note!("relaunch {}: asked for full screen, {}", parameters, came_forward);
         if let Some((col, exit)) = dock::arrival(&parameters) {
+            self.skip_home_arrive = true;
+            self.cancel_home_arrive();
+            if let Some(mut launch) = self.home_launch.take() {
+                launch.cleanup(&self.draw);
+            }
             return self.arrive_from_dock(col, exit);
         }
         let view = parameters["view"].as_str().map(String::from);
@@ -1271,9 +1410,12 @@ impl App {
     }
 
     fn window_event(&mut self, event: u8) {
+        if event == SDL_WINDOWEVENT_FOCUS_LOST {
+            self.cleanup_home_transitions();
+        }
         match event {
             SDL_WINDOWEVENT_FOCUS_LOST if self.alone => note!("focus lost: the screensaver stays until a key"),
-            SDL_WINDOWEVENT_FOCUS_LOST if self.side == Some(side_apps::Side::Banner) => note!("focus lost: the banner stays until it finishes"),
+            SDL_WINDOWEVENT_FOCUS_LOST if matches!(self.side, Some(side_apps::Side::Banner) | Some(side_apps::Side::Switch)) => note!("focus lost: the overlay stays until it finishes"),
             SDL_WINDOWEVENT_FOCUS_LOST => {
                 self.panel_release_ok = false;
                 self.restore_cursor();
@@ -1283,10 +1425,27 @@ impl App {
                 note!("hidden: {} kB of pictures kept", (self.draw.pictures.bytes() + self.home.backdrop_bytes()) / 1024);
             }
             SDL_WINDOWEVENT_FOCUS_GAINED => {
+                let was_hidden = self.hidden;
+                let from_dock = std::mem::take(&mut self.skip_home_arrive);
                 self.hidden = false;
                 self.redraw = true;
                 self.read_open_apps();
                 note!("shown");
+                if was_hidden
+                    && !from_dock
+                    && self.side.is_none()
+                    && !self.alone
+                    && self.saver.is_none()
+                    && self.dock_exit_waiting.is_none()
+                    && !self.settings.reduce_motion
+                {
+                    let now = ticks();
+                    if let Some(mut old) = self.home_arrive.take() {
+                        old.cleanup(&self.draw);
+                    }
+                    let layer = self.capture_current(now);
+                    self.home_arrive = Some(transition::HomeArrive::new(layer, now));
+                }
             }
             _ => self.redraw = true,
         }
@@ -1314,6 +1473,9 @@ impl App {
         if self.side == Some(side_apps::Side::Banner) {
             return self.draw_banner(now);
         }
+        if self.side == Some(side_apps::Side::Switch) {
+            return self.draw_switch(now);
+        }
         if self.side == Some(side_apps::Side::Dock) {
             return self.home.draw_dock(&mut self.draw, now);
         }
@@ -1328,6 +1490,12 @@ impl App {
             }
             return;
         }
+        if self.home_launch.is_some() {
+            return self.draw_home_launch(now);
+        }
+        if self.home_arrive.is_some() {
+            return self.draw_home_arrive(now);
+        }
         let covered = self.guide.is_some() || self.screen.is_some();
         if covered && self.curtain.as_ref().is_some_and(|c| c.leaving.is_some()) {
             self.curtain.take().map(|c| c.free(&self.draw));
@@ -1341,6 +1509,20 @@ impl App {
         }
         self.draw_home(now);
         self.draw_curtain(now);
+    }
+
+    fn draw_home_launch(&mut self, now: u32) {
+        let Self { draw, home_launch, .. } = self;
+        if let Some(launch) = home_launch.as_mut() {
+            launch.draw(draw, now);
+        }
+    }
+
+    fn draw_home_arrive(&mut self, now: u32) {
+        let Self { draw, home_arrive, .. } = self;
+        if let Some(arrive) = home_arrive.as_mut() {
+            arrive.draw(draw, now);
+        }
     }
 
     fn draw_cover(&mut self, now: u32) {
@@ -1423,6 +1605,12 @@ impl App {
     fn moving(&self, now: u32) -> bool {
         if let Some(moving) = self.saver_moving(now) {
             return moving;
+        }
+        if self.home_launch.is_some() || self.home_arrive.is_some() {
+            return true;
+        }
+        if self.side == Some(side_apps::Side::Switch) {
+            return self.switch_veil.as_ref().is_some_and(|veil| !veil.is_done()) || self.home.toast_showing();
         }
         if self.curtain.as_ref().is_some_and(|c| !c.done(&self.draw.look, now)) {
             return true;
@@ -1640,7 +1828,7 @@ fn run() -> i32 {
     let side = if alone { None } else { side_apps::side_of(&args) };
     let over_live_tv = side == Some(side_apps::Side::Guide);
     let overlay = alone || side.is_some();
-    let window_mode: c_int = if side == Some(side_apps::Side::Banner) { 2 } else if overlay { 1 } else { 0 };
+    let window_mode: c_int = if matches!(side, Some(side_apps::Side::Banner) | Some(side_apps::Side::Switch)) { 2 } else if overlay { 1 } else { 0 };
 
     let (window, context, app_dir);
     let (mut screen_w, mut screen_h) = (0, 0);
@@ -1738,6 +1926,10 @@ fn run() -> i32 {
         live: live::Live::new(),
         over_live_tv,
         side,
+        home_launch: None,
+        home_arrive: None,
+        switch_veil: None,
+        skip_home_arrive: false,
         quit_at: None,
         dock_exit_waiting: None,
         settings: Settings::defaults(),
@@ -1852,6 +2044,7 @@ fn run() -> i32 {
         for job in INBOX.lock().map(|mut inbox| std::mem::take(&mut *inbox)).unwrap_or_default() {
             job(&mut app);
         }
+        app.tick_transitions(ticks());
         if !app.running {
             break;
         }
@@ -1925,6 +2118,7 @@ fn run() -> i32 {
     }
 
     app.restore_cursor();
+    app.cleanup_home_transitions();
     app.close_preview_now();
     note!("RSS {} kB, peak {} kB", status_kb("VmRSS"), status_kb("VmHWM"));
     unsafe {

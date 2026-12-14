@@ -91,6 +91,10 @@ impl App {
             return self.leave_dock(DockExit::Open);
         }
         let id = shown.id.clone();
+        let label = shown.title.clone();
+        if crate::transition::is_source_app(&id) {
+            return self.start_switch_in_place(id, label);
+        }
         self.open(id);
         self.close_side();
     }

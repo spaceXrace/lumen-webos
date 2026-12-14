@@ -53,6 +53,7 @@ AMBIENT_FLAG=/var/lib/homehook/ambient-screensaver
 NOSAVER_FLAG=/var/lib/homehook/no-screensaver
 AMBIENT_ON=/tmp/lumen-ambient-on
 APPS=/media/developer/apps/usr/palm/applications
+H=/var/lib/homehook
 EXTRA=/var/lib/homehook/hosts-extra
 PRIVACY_HOSTS=/var/lib/homehook/hosts-privacy   # Settings > Privacy > Block LG ad servers (privacy.sh hosts on)
 TAKEOVER_FLAG=/var/lib/homehook/home-takeover
@@ -172,6 +173,31 @@ stop_preload() {
   systemctl is-active -q "$PRELOADMGR" 2>/dev/null || return
   systemctl stop "$PRELOADMGR" 2>/dev/null
   echo "$(date +%T) preload manager stopped" >> /tmp/homehook.log
+}
+
+# closes stale external-input processes and rereads patched input appinfo once they are no longer in front
+flush_stale_inputs() {
+  app="$1"
+  for f in /tmp/homehook-stale-inputs /tmp/homehook-stale-reread; do
+    [ -f "$f" ] || continue
+    keep=""
+    while IFS= read -r id || [ -n "$id" ]; do
+      [ -n "$id" ] || continue
+      if [ "$id" = "$app" ]; then
+        keep="${keep}${id}
+"
+      elif [ "$f" = /tmp/homehook-stale-inputs ]; then
+        luna-send -n 1 -w 2000 luna://com.webos.applicationManager/closeByAppId "{\"id\":\"$id\"}" >/dev/null 2>&1
+      else
+        sh "$H/home-setup.sh" reread-input "$id" >/dev/null 2>&1
+      fi
+    done < "$f"
+    if [ -n "$keep" ]; then
+      printf '%s' "$keep" > "$f.tmp" && mv -f "$f.tmp" "$f"
+    else
+      rm -f "$f"
+    fi
+  done
 }
 
 # remembers an app that came to the front in $RECENT (plain app ids only; Lumen, Frame and LG Home are left out)
@@ -700,7 +726,7 @@ while true; do
   out=$(luna-send -n 1 luna://com.webos.applicationManager/getForegroundAppInfo '{}' </dev/null 2>/dev/null)
   front=$(me_in_front "$out") && lastme=$front
   app=$(printf '%s' "$out" | sed -n 's/.*"appId":"\([^"]*\)".*/\1/p')
-  if [ -n "$app" ] && [ "$app" != "$prevapp" ]; then guide_follow "$app" "$prevapp"; gear_bind; quick_start "$app in front"; prevapp=$app; note_recent "$app"; blsoon=$((now + 3)); fi
+  if [ -n "$app" ] && [ "$app" != "$prevapp" ]; then flush_stale_inputs "$app"; guide_follow "$app" "$prevapp"; gear_bind; quick_start "$app in front"; prevapp=$app; note_recent "$app"; blsoon=$((now + 3)); fi
   if [ "$quickat" -gt 0 ] && [ "$now" -ge "$quickat" ]; then quickat=0; [ "$pwstate" = Active ] && quick_start "after a wake"; fi
   # wake: Lumen in front as soon as the screen is on, whatever the TV opened
   if [ -n "$front" ]; then [ "$mesince" -eq 0 ] && mesince=$now; else mesince=0; fi

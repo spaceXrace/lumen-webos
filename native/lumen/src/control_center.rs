@@ -1824,6 +1824,25 @@ impl ControlCenter {
         }
     }
 
+    pub fn focused_input_origin(&self, now: u32) -> Option<(crate::transition::Origin, String)> {
+        let Kind::Inputs(_) = &self.kind else { return None };
+        let shown = self.inputs.lock().ok().and_then(|l| l.clone())?;
+        let input = shown.get(self.input_index)?;
+        let place = self.place(now);
+        let (left, top) = (DESIGN_W - self.corner.0 - INPUTS_W, self.corner.1);
+        let step = OPT_H + OPT_GAP;
+        let i = self.input_index;
+        let bead = self.input_beads.get(i).copied().unwrap_or(Bead::still(if i == self.input_index { 1.0 } else { 0.0 }));
+        let f = bead.lift.at(now);
+        let p = bead.press.at(now);
+        let (rx, ry, rk) = self.row_place(i, left, top, INPUTS_W, step, now);
+        let (cx, cy) = (left + INPUTS_W / 2.0, top + i as f32 * step + OPT_H / 2.0);
+        let (cx, cy) = place.at(rx + (cx - rx) * rk, ry + (cy - (top + i as f32 * step)) * rk);
+        let lift = 1.0 + (PRESS_LIFT - 1.0) * f;
+        let (w, h) = (INPUTS_W * lift * (1.0 + p * 0.45) * rk * place.sx, OPT_H * lift * (1.0 - p) * rk * place.sy);
+        Some((crate::transition::Origin { x: cx - w / 2.0, y: cy - h / 2.0, w, h, radius: h / 2.0 }, input.label.clone()))
+    }
+
     pub fn opened(&self, now: u32) -> f32 {
         self.shown.at(now).clamp(0.0, 1.0)
     }

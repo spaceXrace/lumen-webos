@@ -267,6 +267,7 @@ pub struct Home {
     folder: Option<(String, Vec<Tile>)>,
     folder_index: usize,
     folder_motion: FolderMotion,
+    origin_folder: Option<usize>,
     sharp: Tex,
     fading_from: Tex,
     wallpaper_fade: Anim,
@@ -518,6 +519,7 @@ impl Home {
             folder: None,
             folder_index: 0,
             folder_motion: FolderMotion::shut(),
+            origin_folder: None,
             sharp: Tex::default(),
             fading_from: Tex::default(),
             wallpaper_fade: Anim::still(1.0),
@@ -820,6 +822,77 @@ impl Home {
         }
     }
 
+    pub fn clear_toast(&mut self) {
+        self.toast = None;
+    }
+
+    pub fn label_for(&self, id: &str) -> Option<String> {
+        for tile in &self.tiles {
+            if tile.app.id == id {
+                return Some(tile.app.title.clone());
+            }
+            if let Some(inside) = &tile.app.inside {
+                if let Some(found) = inside.iter().find(|app| app.id == id) {
+                    return Some(found.title.clone());
+                }
+            }
+        }
+        if let Some((_, inside)) = &self.folder {
+            if let Some(found) = inside.iter().find(|tile| tile.app.id == id) {
+                return Some(found.app.title.clone());
+            }
+        }
+        None
+    }
+
+    pub fn focused_origin(&self, now: u32) -> Option<crate::transition::Origin> {
+        let folder_at = self.origin_folder.or_else(|| {
+            (self.zone == Zone::Folder || (self.zone == Zone::Menu && self.menu.from_folder)).then_some(self.folder_index)
+        });
+        if let Some(at) = folder_at {
+            if let Some((_, inside)) = &self.folder {
+                if !inside.is_empty() {
+                    if let Some(origin) = self.folder_tile_origin(inside, at, now) {
+                        return Some(origin);
+                    }
+                }
+            }
+        }
+        self.tiles.get(self.focus)?;
+        let (x, y, w, h, _) = self.tile_box(self.focus, now);
+        Some(crate::transition::Origin { x, y, w, h, radius: TILE_RADIUS * w / TILE_W })
+    }
+
+    fn folder_tile_origin(&self, inside: &[Tile], selected: usize, now: u32) -> Option<crate::transition::Origin> {
+        if self.folder_motion.shown(now) <= 0.002 {
+            return None;
+        }
+        let i = selected.min(inside.len().saturating_sub(1));
+        let v = self.folder_motion.app(i, now);
+        if v <= 0.01 {
+            return None;
+        }
+        let rows = inside.len().div_ceil(FOLDER_COLUMNS).max(1);
+        let left = DESIGN_W / 2.0 - FOLDER_PANEL_W / 2.0;
+        let height = 30.0 + 38.0 + 22.0 + 6.0 + rows as f32 * FOLDER_ROW_STEP - 4.0;
+        let panel = Box2 { cx: DESIGN_W / 2.0, cy: FOLDER_PANEL_TOP + height / 2.0, w: FOLDER_PANEL_W, h: height };
+        let tile = Box2 { cx: self.folder_motion.from.0, cy: self.folder_motion.from.1, w: TILE_W, h: TILE_H };
+        let now_box = self.folder_motion.place(panel, tile, now);
+        let (sx, sy) = (now_box.w / panel.w, now_box.h / panel.h);
+        let ink_scale = (sx + sy) / 2.0;
+        let grid_top = FOLDER_PANEL_TOP + 30.0 + 38.0 + 22.0 + 6.0;
+        let (col, row) = (i % FOLDER_COLUMNS, i / FOLDER_COLUMNS);
+        let f = inside[i].focus.at(now).clamp(0.0, 1.0);
+        let x = left + 36.0 + 6.0 + col as f32 * (FOLDER_TILE_W + FOLDER_TILE_GAP);
+        let y = grid_top + row as f32 * FOLDER_ROW_STEP + (1.0 - v) * 40.0;
+        let arrive = v.max(0.0);
+        let scale = (1.0 + (LIFT_GRID - 1.0) * f) * arrive;
+        let cx = now_box.cx + (x + FOLDER_TILE_W / 2.0 - panel.cx) * sx;
+        let cy = now_box.cy + (y + FOLDER_TILE_H / 2.0 - LIFT_RISE * f - panel.cy) * sy;
+        let (w, h) = (FOLDER_TILE_W * scale * sx, FOLDER_TILE_H * scale * sy);
+        Some(crate::transition::Origin { x: cx - w / 2.0, y: cy - h / 2.0, w, h, radius: (24.0 * scale * ink_scale).max(0.0) })
+    }
+
     pub fn toast_with_hold(&mut self, text: &str, hold_ms: f32, look: &crate::look::Look, now: u32) {
         self.look_for_toast = look.clone();
         match self.toast.as_mut() {
@@ -996,6 +1069,7 @@ impl Home {
     }
 
     fn react(&mut self, key: Key) -> Option<Action> {
+        self.origin_folder = None;
         if let Key::Digit(n) = key {
             if self.moving.is_some() || !matches!(self.zone, Zone::Rows | Zone::Top) || n == 0 || n > 6 || n > self.bar_count {
                 return None;
@@ -1035,6 +1109,7 @@ impl Home {
                     Key::Back => self.zone = Zone::Rows,
                     Key::Ok => {
                         let id = self.folder.as_ref().and_then(|(_, inside)| inside.get(self.folder_index)).map(|t| t.app.id.clone());
+                        self.origin_folder = Some(self.folder_index);
                         self.zone = Zone::Rows;
                         return id.map(Action::Open);
                     }
@@ -1805,7 +1880,6 @@ impl Home {
         if hours.is_empty() {
             return;
         }
-        let width = hours.len() as f32 * (CAST_COL + CAST_GAP) - CAST_GAP;
         let top = CAST_BOTTOM - 103.8;
         for (i, hour) in hours.iter().enumerate() {
             let centre = ROWS_EDGE + i as f32 * (CAST_COL + CAST_GAP) + CAST_COL / 2.0;
@@ -2607,7 +2681,7 @@ mod tests {
     #[test]
     fn pointer_hits_dock_folder_and_hold_menu_items() {
         let mut home = Home::new();
-        home.tiles = ["a", "b", "c"].iter().map(|id| Tile { app: app(id), bg: [0.0; 3], focus: Anim::still(0.0) }).collect();
+        home.tiles = ["a", "b", "c"].iter().map(|id| Tile { app: app(id), bg: [0.0; 3], focus: Anim::still(0.0), motion: TileMotion::still(0.0) }).collect();
         home.bar_count = 3;
         home.dock = true;
         assert_eq!(home.hit(tile_centre(2), BAR_TILES_TOP + 70.0, 0), Some((Zone::Rows, 2)));
@@ -2615,7 +2689,10 @@ mod tests {
         home.dock = false;
 
         // Open folder
-        home.folder = Some(("Games".into(), vec![Tile { app: app("x"), bg: [0.0; 3], focus: Anim::still(0.0) }, Tile { app: app("y"), bg: [0.0; 3], focus: Anim::still(0.0) }]));
+        home.folder = Some(("Games".into(), vec![
+            Tile { app: app("x"), bg: [0.0; 3], focus: Anim::still(0.0), motion: TileMotion::still(0.0) },
+            Tile { app: app("y"), bg: [0.0; 3], focus: Anim::still(0.0), motion: TileMotion::still(0.0) },
+        ]));
         home.zone = Zone::Folder;
         let left = DESIGN_W / 2.0 - FOLDER_PANEL_W / 2.0;
         let grid_top = FOLDER_PANEL_TOP + 30.0 + 38.0 + 22.0 + 6.0;

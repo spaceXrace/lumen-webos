@@ -3,8 +3,9 @@ use crate::draw::Draw;
 use crate::ffi::*;
 use crate::gfx::{Tex, DESIGN_W};
 use crate::settings::Settings;
-use crate::{note, store, ticks, App, SETTINGS_FILE};
-use serde_json::Value;
+use crate::transition::{SwitchOutcome, SwitchVeil};
+use crate::{bus, note, post, store, ticks, App, LAUNCH, SETTINGS_FILE};
+use serde_json::{json, Value};
 
 pub const OVERLAY_APP_ID: &str = "com.samrenfrew.lumen.native.overlay";
 const OVERLAY_PROGRAM: &str = "lumen-overlay";
@@ -24,6 +25,7 @@ pub enum Side {
     Quick,
     Dock,
     Banner,
+    Switch,
 }
 
 impl Side {
@@ -33,6 +35,7 @@ impl Side {
             Side::Quick => "overlay quick",
             Side::Dock => "overlay dock",
             Side::Banner => "overlay banner",
+            Side::Switch => "overlay switch",
         }
     }
 
@@ -45,6 +48,7 @@ pub enum Mode {
     Saver,
     Dock,
     Banner,
+    Switch,
 }
 
 pub fn mode_of(args: &[String]) -> Option<Mode> {
@@ -61,6 +65,7 @@ pub fn mode_of(args: &[String]) -> Option<Mode> {
         Some("saver") => Some(Mode::Saver),
         Some("dock") => Some(Mode::Dock),
         Some("banner") => Some(Mode::Banner),
+        Some("switch") => Some(Mode::Switch),
         _ => None,
     };
     asked.or(match (program, launched_as) {
@@ -87,6 +92,7 @@ pub fn side_of(args: &[String]) -> Option<Side> {
         Mode::Quick => Some(Side::Quick),
         Mode::Dock => Some(Side::Dock),
         Mode::Banner => Some(Side::Banner),
+        Mode::Switch => Some(Side::Switch),
         Mode::Saver => None,
     }
 }
@@ -97,6 +103,7 @@ pub fn switches_to(now: Side, parameters: &Value) -> Option<Side> {
         "quick" => Side::Quick,
         "dock" => Side::Dock,
         "banner" => Side::Banner,
+        "switch" => Side::Switch,
         _ => return None,
     };
     (asked != now).then_some(asked)
@@ -139,6 +146,9 @@ fn shade(d: &mut Draw) -> Tex {
 }
 
 fn input_name(app_id: &str) -> String {
+    if app_id == "com.webos.app.livetv" {
+        return "Live TV".to_string();
+    }
     if let Some(n) = app_id.strip_prefix("com.webos.app.hdmi").filter(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit())) {
         return format!("HDMI {n}");
     }
@@ -178,6 +188,39 @@ fn resolve_banner_label(app_id: String) {
     });
 }
 
+fn resolve_switch_label(app_id: String) {
+    let wanted = app_id.clone();
+    crate::inputs::read(move |res| {
+        let Ok(list) = res else { return };
+        let Some(label) = list.iter().find(|input| input.app_id == wanted).map(|input| input.label.clone()).filter(|label| !label.is_empty()) else {
+            return;
+        };
+        crate::post(move |app| {
+            if let Some(veil) = app.switch_veil.as_mut().filter(|veil| veil.target() == wanted) {
+                let shown = veil.pill_shown();
+                veil.set_label(label.clone());
+                if shown {
+                    if app.home.toast_showing() {
+                        app.home.update_toast_text(&label, &app.draw.look, crate::ticks());
+                    } else {
+                        app.home.reduce_motion = app.settings.reduce_motion;
+                        app.home.toast_with_hold(&label, BANNER_HOLD_MS, &app.draw.look, crate::ticks());
+                    }
+                }
+                app.redraw = true;
+            } else if app.side == Some(Side::Banner) {
+                if app.home.toast_showing() {
+                    app.home.update_toast_text(&label, &app.draw.look, crate::ticks());
+                } else {
+                    app.home.reduce_motion = app.settings.reduce_motion;
+                    app.home.toast_with_hold(&label, BANNER_HOLD_MS, &app.draw.look, crate::ticks());
+                }
+                app.redraw = true;
+            }
+        });
+    });
+}
+
 impl App {
     pub(crate) fn start_side(&mut self, side: Side, launch: &Value) {
         if let Some(text) = store::read(SETTINGS_FILE) {
@@ -202,7 +245,7 @@ impl App {
         }
     }
 
-    fn sync_window_type(&self, topui: bool) {
+    pub(crate) fn sync_window_type(&self, topui: bool) {
         #[cfg(feature = "webos")]
         unsafe {
             lumen_set_window_type(if topui { 2 } else { 1 });
@@ -214,7 +257,10 @@ impl App {
     fn open_side(&mut self, side: Side, parameters: &Value) {
         self.side = Some(side);
         self.over_live_tv = side == Side::Guide;
-        self.draw.see_through = matches!(side, Side::Quick | Side::Banner);
+        self.draw.see_through = matches!(side, Side::Quick | Side::Banner | Side::Switch);
+        if side != Side::Switch {
+            self.switch_veil = None;
+        }
         match side {
             Side::Guide => {
                 self.live.load_kept();
@@ -241,13 +287,31 @@ impl App {
                     resolve_banner_label(app_id);
                 }
             }
+            Side::Switch => {
+                let target = parameters["target"].as_str().map(str::to_string).unwrap_or_default();
+                if target.is_empty() {
+                    note!("overlay switch: no target, closing");
+                    self.running = false;
+                    return;
+                }
+                let label_param = parameters["label"].as_str().map(str::trim).unwrap_or("");
+                let label = if label_param.is_empty() { input_name(&target) } else { label_param.to_string() };
+                let from_home = parameters["fromHome"].as_bool() == Some(true);
+                self.ensure_glass_backdrop();
+                self.home.reduce_motion = self.settings.reduce_motion;
+                self.home.clear_toast();
+                self.switch_veil = Some(SwitchVeil::new(target.clone(), label, from_home, self.settings.reduce_motion, ticks()));
+                if label_param.is_empty() {
+                    resolve_switch_label(target);
+                }
+            }
         }
         self.redraw = true;
     }
 
     fn switch_side(&mut self, to: Side, parameters: &Value) {
-        let was_banner = self.side == Some(Side::Banner);
-        let to_banner = to == Side::Banner;
+        let was_topui = matches!(self.side, Some(Side::Banner) | Some(Side::Switch));
+        let to_topui = matches!(to, Side::Banner | Side::Switch);
         note!("relaunch {}: switching from {} to {}", parameters, self.side.map_or("", Side::name), to.name());
         if self.guide.take().is_some() {
             self.live.guide_opened(false, &self.settings, crate::clock::unix_now());
@@ -255,14 +319,16 @@ impl App {
         self.panel = None;
         self.panel_release_ok = false;
         self.quit_at = None;
-        if was_banner != to_banner {
-            self.sync_window_type(to_banner);
+        if to == Side::Switch {
+            self.sync_window_type(true);
+        } else if was_topui != to_topui {
+            self.sync_window_type(to_topui);
         }
         self.open_side(to, parameters);
     }
 
     pub(crate) fn become_saver(&mut self, parameters: &Value) {
-        let was_banner = self.side == Some(Side::Banner);
+        let was_topui = matches!(self.side, Some(Side::Banner) | Some(Side::Switch));
         note!("relaunch {}: switching from {} to the screensaver", parameters, self.side.map_or("", Side::name));
         if self.guide.take().is_some() {
             self.live.guide_opened(false, &self.settings, crate::clock::unix_now());
@@ -271,9 +337,10 @@ impl App {
         self.panel_release_ok = false;
         self.quit_at = None;
         self.side = None;
+        self.switch_veil = None;
         self.over_live_tv = false;
         self.alone = true;
-        if was_banner {
+        if was_topui {
             self.sync_window_type(false);
         }
         self.home = crate::home::Home::new();
@@ -290,6 +357,9 @@ impl App {
         if self.side == Some(Side::Dock) {
             self.home.drop_dock(ticks());
         }
+        if self.side == Some(Side::Switch) {
+            self.switch_veil = None;
+        }
         self.guide = None;
         if let Some(panel) = self.panel.as_mut() {
             panel.close(ticks(), &self.draw.look);
@@ -302,8 +372,45 @@ impl App {
         if asked_to_stay_hidden(parameters) {
             return note!("relaunch {}: hidden start while up, left as it is", parameters);
         }
+        if parameters["mode"].as_str() == Some("switch") {
+            let target = parameters["target"].as_str().map(str::to_string).unwrap_or_default();
+            if target.is_empty() {
+                return note!("relaunch {}: switch without target, ignored", parameters);
+            }
+            let label_param = parameters["label"].as_str().map(str::trim).unwrap_or("").to_string();
+            let label = if label_param.is_empty() { input_name(&target) } else { label_param.clone() };
+            let now = ticks();
+            if self.side == Some(Side::Switch) {
+                self.quit_at = None;
+                self.home.clear_toast();
+                if let Some(veil) = self.switch_veil.as_mut() {
+                    veil.retarget(target.clone(), label, now);
+                } else {
+                    self.switch_veil = Some(SwitchVeil::new(target.clone(), label, false, self.settings.reduce_motion, now));
+                }
+                if label_param.is_empty() {
+                    resolve_switch_label(target);
+                }
+                self.redraw = true;
+                return;
+            }
+            return self.switch_side(Side::Switch, parameters);
+        }
         if parameters["mode"].as_str() == Some("banner") {
             let (label, app_id) = banner_input(parameters);
+            if self.side == Some(Side::Switch) {
+                let now = ticks();
+                if let Some(veil) = self.switch_veil.as_mut() {
+                    veil.on_banner_signal(&label, now);
+                    if parameters["label"].as_str().map(str::trim).unwrap_or("").is_empty() {
+                        if let Some(app_id) = app_id {
+                            resolve_switch_label(app_id);
+                        }
+                    }
+                }
+                self.redraw = true;
+                return;
+            }
             if label.is_empty() {
                 return;
             }
@@ -349,6 +456,9 @@ impl App {
             }
             return Some(left as u32);
         }
+        if self.side == Some(Side::Switch) {
+            return None;
+        }
         if self.side == Some(Side::Banner) {
             if !self.home.toast_showing() {
                 self.quit_at = Some(now.wrapping_add(BANNER_CLOSE_MS));
@@ -370,6 +480,83 @@ impl App {
         Some(idle_close_ms - idle)
     }
 
+    pub(crate) fn start_switch_in_place(&mut self, target: String, label: String) {
+        let now = ticks();
+        let label_param = label.trim().to_string();
+        let shown_label = if label_param.is_empty() { input_name(&target) } else { label_param.clone() };
+        note!("switch in place: {} ({})", target, shown_label);
+        self.restore_cursor();
+        self.sync_window_type(true);
+        self.quit_at = None;
+        self.panel = None;
+        self.panel_release_ok = false;
+        self.guide = None;
+        self.over_live_tv = false;
+        self.home.clear_toast();
+        self.ensure_glass_backdrop();
+        self.home.reduce_motion = self.settings.reduce_motion;
+        self.draw.see_through = true;
+        self.side = Some(Side::Switch);
+        self.switch_veil = Some(SwitchVeil::new(target.clone(), shown_label, false, self.settings.reduce_motion, now));
+        if label_param.is_empty() {
+            resolve_switch_label(target);
+        }
+        self.redraw = true;
+    }
+
+    pub(crate) fn tick_switch(&mut self, now: u32) {
+        let Some(outcome) = self.switch_veil.as_mut().map(|veil| veil.update(now)) else { return };
+        match outcome {
+            SwitchOutcome::Continue => {}
+            SwitchOutcome::AlreadyThere => {
+                let label = self.switch_veil.as_ref().map(|veil| veil.label().to_string()).unwrap_or_default();
+                note!("switch: already in front, showing {}", label);
+                self.finish_switch_to_banner(now, label, false);
+            }
+            SwitchOutcome::Launch => {
+                let Some((target, gen)) = self.switch_veil.as_ref().map(|veil| (veil.target().to_string(), veil.generation())) else { return };
+                note!("switch: launching {}", target);
+                bus::call(LAUNCH, json!({"id": target}), 6000, move |reply| {
+                    if let Err(why) = reply {
+                        note!("switch {}: {}", target, why);
+                        post(move |app| {
+                            if let Some(veil) = app.switch_veil.as_mut().filter(|veil| veil.generation() == gen) {
+                                veil.launch_failed(ticks());
+                                app.redraw = true;
+                            }
+                        });
+                    }
+                });
+            }
+            SwitchOutcome::ShowPill => {
+                let label = self.switch_veil.as_ref().map(|veil| veil.label().to_string()).unwrap_or_default();
+                self.ensure_glass_backdrop();
+                self.home.reduce_motion = self.settings.reduce_motion;
+                if !label.is_empty() {
+                    self.home.toast_with_hold(&label, BANNER_HOLD_MS, &self.draw.look, now);
+                }
+                self.redraw = true;
+            }
+            SwitchOutcome::Done => {
+                let Some((label, pill_shown)) = self.switch_veil.as_ref().map(|veil| (veil.label().to_string(), veil.pill_shown())) else { return };
+                self.finish_switch_to_banner(now, label, pill_shown);
+            }
+        }
+    }
+
+    fn finish_switch_to_banner(&mut self, now: u32, label: String, pill_shown: bool) {
+        self.switch_veil = None;
+        self.side = Some(Side::Banner);
+        self.draw.see_through = true;
+        self.quit_at = None;
+        if !pill_shown && !label.is_empty() {
+            self.ensure_glass_backdrop();
+            self.home.reduce_motion = self.settings.reduce_motion;
+            self.home.toast_with_hold(&label, BANNER_HOLD_MS, &self.draw.look, now);
+        }
+        self.redraw = true;
+    }
+
     pub(crate) fn draw_banner(&mut self, now: u32) {
         self.draw.pictures.next_frame();
         self.draw.gfx.into_screen();
@@ -381,6 +568,21 @@ impl App {
         if !self.home.toast_showing() && self.quit_at.is_none() {
             self.quit_at = Some(now.wrapping_add(BANNER_CLOSE_MS));
         }
+    }
+
+    pub(crate) fn draw_switch(&mut self, now: u32) {
+        self.draw.pictures.next_frame();
+        self.draw.gfx.into_screen();
+        unsafe {
+            glClearColor(0.0, 0.0, 0.0, 0.0);
+            glClear(GL_COLOR_BUFFER_BIT);
+            glEnable(GL_BLEND);
+            glBlendFuncSeparate(GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+        }
+        if let Some(veil) = self.switch_veil.as_mut() {
+            veil.draw(&mut self.draw, now);
+        }
+        self.home.toast_over(&mut self.draw, now);
     }
 
     pub(crate) fn draw_quick(&mut self, now: u32) {
@@ -445,6 +647,9 @@ mod tests {
         assert_eq!(mode_of(&overlay("quick")), Some(Mode::Quick));
         assert_eq!(mode_of(&overlay("saver")), Some(Mode::Saver));
         assert_eq!(mode_of(&overlay("dock")), Some(Mode::Dock));
+        assert_eq!(mode_of(&overlay("switch")), Some(Mode::Switch));
+        assert_eq!(side_of(&args("lumen-overlay", r#"{"parameters":{"mode":"switch","target":"com.webos.app.hdmi1"}}"#)), Some(Side::Switch));
+        assert_eq!(switches_to(Side::Banner, &serde_json::json!({"mode":"switch","target":"com.webos.app.hdmi1"})), Some(Side::Switch));
         assert_eq!(mode_of(&args("lumen-overlay", r#"{"parameters":{"mode":"quick"}}"#)), Some(Mode::Quick));
         assert_eq!(mode_of(&args("lumen-overlay", r#"{"parameters":{"mode":"nonsense"}}"#)), Some(Mode::Saver));
     }

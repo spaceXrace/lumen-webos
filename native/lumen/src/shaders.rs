@@ -361,6 +361,28 @@ pub const DIM_FRAGMENT: &str = r#"uniform float u_alpha;
 void main() { gl_FragColor = vec4(0.0, 0.0, 0.0, u_alpha); }
 "#;
 
+pub const APERTURE_FRAGMENT: &str = r#"uniform float u_alpha;
+uniform float u_open;
+uniform float u_soft;
+void main() {
+  float open = clamp(u_open, 0.0, 1.0);
+  if (open <= 0.001) {
+    gl_FragColor = vec4(0.0, 0.0, 0.0, u_alpha);
+    return;
+  }
+  if (open >= 0.999) {
+    gl_FragColor = vec4(0.0);
+    return;
+  }
+  vec2 p = v_uv - vec2(0.5);
+  float d = rr(p, vec2(0.5) * open, 0.14 * open);
+  float soft = max(u_soft, 0.001);
+  float inside = smoothstep(0.0, soft, d);
+  float fade = 1.0 - smoothstep(0.78, 1.0, open);
+  gl_FragColor = vec4(0.0, 0.0, 0.0, clamp(u_alpha * inside * fade, 0.0, 1.0));
+}
+"#;
+
 pub const FILL_FRAGMENT: &str = r#"uniform vec4 u_box;
 uniform float u_radius;
 uniform vec4 u_ink;
