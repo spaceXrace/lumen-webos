@@ -7,9 +7,10 @@
 export PATH="/bin:/sbin:/usr/bin:/usr/sbin:$PATH"
 H=/var/lib/homehook
 running() {
-  # checked in /proc: plain ps on webOS 25 only lists processes on the current terminal, so it never saw the watcher
-  for p in /proc/[0-9]*; do
-    case "$({ tr "\0" " " < $p/cmdline; } 2>/dev/null)" in "/bin/sh $1"*|"sh $1"*) echo "${p#/proc/}" ;; esac
+  # filter /proc in one grep pass, then verify only the few matching pids (webOS 25 ps only lists the current terminal)
+  for f in $(grep -alF "$1" /proc/[0-9]*/cmdline 2>/dev/null); do
+    p=${f%/cmdline}
+    case "$({ tr "\0" " " < "$f"; } 2>/dev/null)" in "/bin/sh $1"*|"sh $1"*) echo "${p#/proc/}" ;; esac
   done
 }
 start() {
@@ -18,7 +19,9 @@ start() {
   setsid nohup "$1" </dev/null >/dev/null 2>&1 &
 }
 stop() {
-  for pid in $(running "$1"); do
+  pids=$(running "$1")
+  [ -n "$pids" ] || return 1
+  for pid in $pids; do
     pgid=$(sed 's/.*) //' "/proc/$pid/stat" 2>/dev/null | awk '{print $3}')
     if [ "$pgid" = "$pid" ]; then
       kill -- "-$pid" "$pid" 2>/dev/null
@@ -26,9 +29,12 @@ stop() {
       kill "$pid" 2>/dev/null
     fi
   done
+  return 0
 }
 force_stop() {
-  for pid in $(running "$1"); do
+  pids=$(running "$1")
+  [ -n "$pids" ] || return 1
+  for pid in $pids; do
     pgid=$(sed 's/.*) //' "/proc/$pid/stat" 2>/dev/null | awk '{print $3}')
     if [ "$pgid" = "$pid" ]; then
       kill -9 -- "-$pid" "$pid" 2>/dev/null
@@ -36,12 +42,17 @@ force_stop() {
       kill -9 "$pid" 2>/dev/null
     fi
   done
+  return 0
 }
 if [ "$1" = restart ]; then
-  for s in $H/watch.sh $H/stadia.sh $H/resume.sh; do stop "$s"; done
-  sleep 1
-  for s in $H/watch.sh $H/stadia.sh $H/resume.sh; do force_stop "$s"; done
-  sleep 1
+  stopped=0
+  for s in $H/watch.sh $H/stadia.sh $H/resume.sh; do stop "$s" && stopped=1; done
+  if [ "$stopped" = 1 ]; then
+    sleep 1
+    forced=0
+    for s in $H/watch.sh $H/stadia.sh $H/resume.sh; do force_stop "$s" && forced=1; done
+    [ "$forced" = 1 ] && sleep 1
+  fi
 fi
 start $H/watch.sh
 start $H/stadia.sh

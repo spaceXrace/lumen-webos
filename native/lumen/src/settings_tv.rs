@@ -361,25 +361,81 @@ pub fn test_immich(shared: &Shared) {
     });
 }
 
-pub fn run_job(shared: &Shared, id: &str, app_dir: &str, job: impl FnOnce(Box<dyn FnOnce(Result<String, String>) + Send>)) {
-    if let Ok(mut live) = shared.lock() {
-        if !live.busy.is_empty() {
-            return crate::toast(STILL_BUSY.into(), false);
+fn clean_notice(text: &str) -> String {
+    let mut s = text.trim();
+    for prefix in [
+        "native-home: ",
+        "power-on: ",
+        "agreements: ",
+        "agreements restore: ",
+        "hosts: ",
+        "services: ",
+        "lmt: ",
+        "liveplus: ",
+        "saver-mount: ",
+        "retire-web: ",
+        "retire-side: ",
+        "remote-binds: ",
+        "lg-home: ",
+    ] {
+        if let Some(rest) = s.strip_prefix(prefix) {
+            s = rest.trim();
+            break;
         }
-        live.busy = id.to_string();
+    }
+    let mut chars = s.chars();
+    let titled = match chars.next() {
+        Some(c) => c.to_uppercase().collect::<String>() + chars.as_str(),
+        None => String::new(),
+    };
+    if titled.chars().count() > 96 {
+        format!("{}…", titled.chars().take(95).collect::<String>().trim_end())
+    } else {
+        titled
+    }
+}
+
+fn job_toast(id: &str, out: Result<String, String>) -> Option<(String, bool)> {
+    match out {
+        Err(why) => Some((clean_notice(&why), true)),
+        Ok(text) => {
+            let last = text.lines().map(str::trim).filter(|l| !l.is_empty()).last().unwrap_or("");
+            let lower = last.to_lowercase();
+            let error = ["refused", "could not", "cannot", "not ours", "no node", "failed", "no backup"].iter().any(|w| lower.contains(w));
+            if error {
+                return Some((clean_notice(last), true));
+            }
+            match id {
+                "tv-scripts" | "tv-restart" | "side-overlay" | "side-update" if !last.is_empty() => Some((clean_notice(last), false)),
+                "tv-power-on" | "privacy-updates" => Some(("Restart the TV to apply".into(), false)),
+                "retire-web" => Some((if lower.contains("next restart") { "Old Lumen will be removed on restart" } else { "Old Lumen removed" }.into(), false)),
+                _ => None,
+            }
+        }
+    }
+}
+
+pub fn run_job(shared: &Shared, id: &str, app_dir: &str, job: impl FnOnce(Box<dyn FnOnce(Result<String, String>) + Send>)) {
+    let already_busy = match shared.lock() {
+        Ok(mut live) => {
+            if !live.busy.is_empty() {
+                true
+            } else {
+                live.busy = id.to_string();
+                live.changed = live.changed.wrapping_add(1);
+                false
+            }
+        }
+        Err(_) => return,
+    };
+    if already_busy {
+        return crate::toast(STILL_BUSY.into(), false);
     }
     crate::wake();
-    let (to, dir) = (shared.clone(), app_dir.to_string());
+    let (to, dir, job_id) = (shared.clone(), app_dir.to_string(), id.to_string());
     job(Box::new(move |out| {
-        match out {
-            Ok(text) => {
-                let last = text.lines().map(str::trim).filter(|l| !l.is_empty()).last().unwrap_or("Done").to_string();
-                let lower = last.to_lowercase();
-                let error = ["refused", "could not", "cannot", "not ours", "no node", "failed"].iter().any(|w| lower.contains(w));
-                let shown = if last.chars().count() > 160 { format!("{}...", last.chars().take(157).collect::<String>()) } else { last };
-                crate::toast(shown, error);
-            }
-            Err(why) => crate::toast(why, true),
+        if let Some((shown, error)) = job_toast(&job_id, out) {
+            crate::toast(shown, error);
         }
         let after = to.clone();
         root::tv_status(&dir, move |state| {

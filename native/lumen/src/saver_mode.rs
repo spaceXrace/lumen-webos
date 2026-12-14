@@ -43,7 +43,6 @@ impl App {
         s.forecast = self.settings.saver_forecast;
         s.weather = self.home.weather.clone();
         self.saver = Some(s);
-        self.screen = None;
         self.panel = None;
         self.tick_clock();
         self.ask_for_weather();
@@ -146,14 +145,19 @@ impl App {
         let Some(s) = self.saver.as_mut() else { return };
         let over_home = !self.alone && !s.covers(now);
         if over_home {
-            self.home.draw(&mut self.draw, now);
+            if let Some(screen) = self.screen.as_mut() {
+                Self::draw_settings(&mut self.draw, screen, now);
+            } else {
+                self.home.draw(&mut self.draw, now);
+            }
         }
         s.draw(&mut self.draw, now, over_home);
     }
 
     pub(crate) fn saver_moving(&self, now: u32) -> Option<bool> {
         let s = self.saver.as_ref()?;
-        Some(s.moving(now) || (!self.alone && !s.covers(now) && self.home.moving(now)))
+        let under = if let Some(screen) = self.screen.as_ref() { screen.moving(now) } else { self.home.moving(now) };
+        Some(s.moving(now) || (!self.alone && !s.covers(now) && under))
     }
 }
 

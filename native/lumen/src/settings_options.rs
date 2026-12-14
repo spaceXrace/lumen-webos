@@ -378,7 +378,8 @@ pub fn options(config: &Value, facts: &Facts) -> Vec<Opt> {
     side_rows(&mut r, facts);
 
     let scripts = match facts.tv {
-        _ if facts.busy == "tv-scripts" => "Working",
+        Some(tv) if facts.busy == "tv-scripts" => if tv.scripts == "missing" { "Installing…" } else { "Updating…" },
+        _ if facts.busy == "tv-scripts" => "Installing…",
         None if facts.tv_failed => "Not on a TV",
         None => "Checking",
         Some(tv) => match tv.scripts.as_str() {

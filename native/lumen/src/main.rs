@@ -473,6 +473,7 @@ impl App {
         self.tick_clock();
         self.fetch_a_wallpaper_if_wanted();
         self.ask_for_weather();
+        root::set_ambient_screensaver(self.settings.ambient_on);
     }
 
     fn edit_settings(&mut self, change: impl FnOnce(&mut serde_json::Map<String, Value>)) {
@@ -630,7 +631,7 @@ impl App {
                 if let Some(screen) = app.screen.as_mut() {
                     screen.set_config(config);
                 }
-                app.home.toast("Settings restored from the TV", false, ticks());
+                app.home.toast("Settings restored", false, ticks());
                 app.redraw = true;
             })
         });
@@ -737,11 +738,15 @@ impl App {
     }
 
     fn settings_changed(&mut self, changes: Vec<(String, Value)>) {
+        let ambient_changed = changes.iter().any(|(name, _)| name == "ambientOn");
         self.edit_settings(|c| {
             for (name, value) in changes {
                 c.insert(name, value);
             }
         });
+        if ambient_changed {
+            root::set_ambient_screensaver(self.settings.ambient_on);
+        }
         self.tick_clock();
         self.show_wallpaper();
         self.fetch_a_wallpaper_if_wanted();
@@ -1101,7 +1106,13 @@ impl App {
         if y == 0 || self.hidden || self.quit_at.is_some() || self.saver_at.is_some() {
             return;
         }
-        if self.saver.is_some() || self.side == Some(side_apps::Side::Dock) || self.guide.is_some() || self.screen.is_some() || self.lab.is_some() {
+        if let Some(screen) = self.screen.as_mut() {
+            if screen.wheel(&self.draw, y, self.last_pointer, now) {
+                self.redraw = true;
+            }
+            return;
+        }
+        if self.saver.is_some() || self.side == Some(side_apps::Side::Dock) || self.guide.is_some() || self.lab.is_some() {
             return self.key(if y > 0 { Key::Up } else { Key::Down });
         }
         if let Some(panel) = self.panel.as_mut() {
@@ -1164,8 +1175,8 @@ impl App {
 
     fn idle_wait_ms(&mut self) -> Option<u32> {
         let idle_ms = self.settings.idle_seconds * 1000;
-        let on_home = self.screen.is_none() && self.lab.is_none() && self.panel.is_none() && self.saver.is_none() && self.guide.is_none();
-        if idle_ms == 0 || self.hidden || self.on_its_own() || !on_home {
+        let can_idle = self.lab.is_none() && self.panel.is_none() && self.saver.is_none() && self.guide.is_none();
+        if !self.settings.ambient_on || idle_ms == 0 || self.hidden || self.on_its_own() || !can_idle {
             return None;
         }
         let left_alone = ticks().wrapping_sub(self.touched_at);

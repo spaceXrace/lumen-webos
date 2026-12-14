@@ -243,6 +243,10 @@ PY
 }
 # starts Lumen Quick Settings hidden if it is installed and not open, so a gear press shows it at once; $1 names the reason in the log.
 # Called as the app in front changes (Lumen too), a while after the scripts start and after each wake.
+# true while Lumen's screensaver is enabled (either via flag file or lumen-config.json)
+ambient_wanted() {
+  [ -f "$AMBIENT_FLAG" ] || grep -q '"ambientOn"[[:space:]]*:[[:space:]]*true' "$LUMEN_CONFIG" 2>/dev/null
+}
 # true while Lumen Screensaver is LG's screensaver (home-setup.sh saver-mount on): the TV launches it, so there is nothing to hand over
 saver_mounted() {
   [ -d "$SAVER_COPY" ] && [ "$(stat -c %d:%i "$LGSAVER_DIR" 2>/dev/null)" = "$(stat -c %d:%i "$SAVER_COPY" 2>/dev/null)" ]
@@ -543,15 +547,11 @@ while true; do
   # video wallpaper on and the launcher in front: no screensaver, LG's is ended as soon as it starts
   vid=0
   if [ -f "$VIDEO_FLAG" ] && [ -n "$front" ]; then vid=1; fi
-  if [ -f "$NOSAVER_FLAG" ]; then
-    case "$pw" in
-      *'"Screen Saver"'*) luna-send -n 1 luna://com.webos.service.tvpower/power/turnOnScreen '{}' </dev/null >/dev/null 2>&1; echo "$(date +%T) ended screensaver (screensaver off)" >> /tmp/homehook.log ;;
-    esac
-  elif [ "$vid" -eq 1 ]; then
+  if [ "$vid" -eq 1 ]; then
     case "$pw" in
       *'"Screen Saver"'*) luna-send -n 1 luna://com.webos.service.tvpower/power/turnOnScreen '{}' </dev/null >/dev/null 2>&1; echo "$(date +%T) ended screensaver (video wallpaper)" >> /tmp/homehook.log ;;
     esac
-  elif [ -f "$AMBIENT_FLAG" ] && saver_mounted; then
+  elif ambient_wanted && saver_mounted; then
     # Lumen Screensaver is LG's screensaver: the TV opens it on its own timer (docs/plans/side-apps.md section 4). Over Lumen's own, or
     # over the side app that Lumen or Quick Settings opened, it waits without drawing, and this ends it. A guard too: if the app it came up over leaves the front while it is up (the 2026-11-13
     # hang), it is ended.
@@ -582,7 +582,7 @@ while true; do
         ;;
       *) pwprev="other"; saverapp="" ;;
     esac
-  elif [ -f "$AMBIENT_FLAG" ] && target=$(me_target); then
+  elif ambient_wanted && target=$(me_target); then
     # Lumen's ambient screen (your photos) instead of LG's screensaver. While it is up, LG's screensaver still starts after its timer (nothing
     # is pressed), so it is only ended, not answered by opening Lumen again.
     case "$pw" in
@@ -594,8 +594,8 @@ while true; do
           # the app it came up over, so a key that ends the screensaver goes back to it (plain app ids only; not Lumen, LG Home or Frame)
           from=""
           case "$app" in ''|$LGHOME|$FRAME) ;; *) [ -z "$front" ] && printf '%s' "$app" | grep -qE '^[A-Za-z0-9._-]+$' && from=",\"from\":\"$app\"" ;; esac
-          if [ -d "$APPS/$SAVER" ] && { [ -n "$from" ] || [ -n "$front" ]; }; then
-            # over the app (or Lumen), as an overlay: the app stays the card in front, so it is where you left it after a key. The TV
+          if [ -d "$APPS/$SAVER" ] && [ -n "$from" ]; then
+            # over another app, as an overlay: the app stays the card in front, so it is where you left it after a key. The TV
             # leaves its screensaver state first, as Hyperion stops while the TV is in it
             who=$SAVER
             luna-send -n 1 luna://com.webos.service.tvpower/power/turnOnScreen '{}' </dev/null >/dev/null 2>&1
@@ -611,6 +611,10 @@ while true; do
         pwprev="saver"
         ;;
       *) pwprev="other" ;;
+    esac
+  elif [ -f "$NOSAVER_FLAG" ]; then
+    case "$pw" in
+      *'"Screen Saver"'*) luna-send -n 1 luna://com.webos.service.tvpower/power/turnOnScreen '{}' </dev/null >/dev/null 2>&1; echo "$(date +%T) ended screensaver (screensaver off)" >> /tmp/homehook.log ;;
     esac
   elif [ -f "$SAVER_FLAG" ] && [ -d "$APPS/$FRAME" ]; then
     case "$pw" in

@@ -409,6 +409,8 @@ pub struct ControlCenter {
     open_x: Spring,
     open_y: Spring,
     shown: Spring,
+    shade: Spring,
+    shade_pending: bool,
     ink: Spring,
     rows_in: Vec<Spring>,
     look: Look,
@@ -476,6 +478,8 @@ impl ControlCenter {
             open_x: Spring::still(1.0),
             open_y: Spring::still(1.0),
             shown: Spring::still(1.0),
+            shade: Spring::still(1.0),
+            shade_pending: false,
             ink: Spring::still(1.0),
             rows_in: vec![Spring::still(1.0); MAX_ROWS],
             look: look.clone(),
@@ -493,6 +497,8 @@ impl ControlCenter {
         panel.grid = QUICK_GRID;
         panel.corner = (QUICK_RIGHT_EDGE, QUICK_TOP);
         panel.origin = (DESIGN_W - QUICK_RIGHT_EDGE - BUTTON / 2.0, QUICK_TOP);
+        panel.shade.set(0.0);
+        panel.shade_pending = true;
         panel
     }
 
@@ -603,12 +609,14 @@ impl ControlCenter {
 
     fn pour(&mut self, wait: f32, now: u32) {
         let l = &self.look;
-        for s in [&mut self.open_x, &mut self.open_y, &mut self.shown, &mut self.ink] {
+        for s in [&mut self.open_x, &mut self.open_y, &mut self.shown, &mut self.shade, &mut self.ink] {
             s.set(0.0);
         }
+        self.shade_pending = false;
         self.open_x.to_after(wait, 1.0, l.cc_open_ms, l.cc_open_bounce, now);
         self.open_y.to_after(wait + l.cc_squash_ms, 1.0, l.cc_open_ms, l.cc_open_bounce, now);
-        self.shown.to_after(wait, 1.0, 140.0, 0.0, now);
+        self.shown.to_after(wait, 1.0, 180.0, 0.0, now);
+        self.shade.to_after(wait, 1.0, l.cc_open_ms.max(320.0), 0.0, now);
         self.ink.to_after(wait + l.cc_ink_wait_ms, 1.0, 220.0, 0.0, now);
         for (r, s) in self.rows_in.iter_mut().enumerate() {
             s.set(0.0);
@@ -1413,6 +1421,8 @@ impl ControlCenter {
         self.open_y.to_after(60.0, 0.0, l.cc_close_ms, l.cc_close_bounce, now);
         self.open_x.to_after(60.0 + l.cc_pinch_ms, 0.0, l.cc_close_ms, l.cc_close_bounce, now);
         self.shown.to_after(l.cc_close_ms * 0.55, 0.0, 120.0, 0.0, now);
+        self.shade_pending = false;
+        self.shade.to(0.0, (l.cc_close_ms * 0.75).max(180.0), 0.0, now);
     }
 
     pub fn closing(&self) -> bool {
@@ -1731,6 +1741,15 @@ impl ControlCenter {
         self.shown.at(now).clamp(0.0, 1.0)
     }
 
+    pub fn shade_alpha(&mut self, now: u32) -> f32 {
+        if self.shade_pending && !self.closing {
+            self.shade_pending = false;
+            self.shade.set(0.0);
+            self.shade.to(1.0, self.look.cc_open_ms.max(320.0), 0.0, now);
+        }
+        self.shade.at(now).clamp(0.0, 1.0)
+    }
+
     pub fn draw(&mut self, d: &mut Draw, now: u32) {
         if self.look != d.look {
             self.look = d.look.clone();
@@ -1744,7 +1763,7 @@ impl ControlCenter {
     }
 
     fn busy(&self, now: u32) -> bool {
-        [&self.open_x, &self.open_y, &self.shown, &self.ink].iter().any(|s| s.busy(now))
+        [&self.open_x, &self.open_y, &self.shown, &self.shade, &self.ink].iter().any(|s| s.busy(now)) || self.shade_pending
             || self.rows_in.iter().any(|s| s.busy(now))
             || self.beads.iter().any(|b| b.busy(now))
             || self.input_beads.iter().any(|b| b.busy(now))

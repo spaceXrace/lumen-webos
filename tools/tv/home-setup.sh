@@ -569,10 +569,10 @@ except Exception:
     binds = {}
 want = dict(binds)
 if unfuck:
-    want['113'] = {'action': 'ignore'}
+    want['113'] = {'action': 'disable'}
     want['428'] = {'action': 'exec', 'command': 'sh ' + mute_sh}
 else:
-    if want.get('113') == {'action': 'ignore'}:
+    if want.get('113') in ({'action': 'disable'}, {'action': 'ignore'}):
         want.pop('113', None)
     if isinstance(want.get('428'), dict) and mute_sh in str(want['428'].get('command', '')):
         want.pop('428', None)
@@ -584,7 +584,7 @@ except Exception:
 for k in APP_KEYS:
     t = app_binds.get(k)
     if t == 'disable':
-        want[k] = {'action': 'ignore'}
+        want[k] = {'action': 'disable'}
     elif isinstance(t, str) and re.match(r'^[A-Za-z0-9._-]+$', t) and t != 'default':
         want[k] = {'action': 'launch', 'id': t}
     else:
@@ -604,10 +604,10 @@ PY
       try { var parsed = JSON.parse(fs.readFileSync(kbPath, "utf8")); if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) binds = parsed; } catch (e) {}
       var want = Object.assign({}, binds);
       if (unfuck) {
-        want["113"] = { action: "ignore" };
+        want["113"] = { action: "disable" };
         want["428"] = { action: "exec", command: "sh " + muteSh };
       } else {
-        if (want["113"] && want["113"].action === "ignore" && Object.keys(want["113"]).length === 1) delete want["113"];
+        if (want["113"] && (want["113"].action === "disable" || want["113"].action === "ignore") && Object.keys(want["113"]).length === 1) delete want["113"];
         if (want["428"] && String(want["428"].command || "").indexOf(muteSh) !== -1) delete want["428"];
       }
       var appBinds = {};
@@ -615,7 +615,7 @@ PY
       APP_KEYS.forEach(function(k) {
         var t = appBinds[k];
         if (t === "disable") {
-          want[k] = { action: "ignore" };
+          want[k] = { action: "disable" };
         } else if (typeof t === "string" && /^[A-Za-z0-9._-]+$/.test(t) && t !== "default") {
           want[k] = { action: "launch", id: t };
         } else {

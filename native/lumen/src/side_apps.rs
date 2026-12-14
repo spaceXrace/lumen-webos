@@ -264,7 +264,7 @@ impl App {
             glBlendFuncSeparate(GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
         }
         let Some(panel) = self.panel.as_mut() else { return };
-        let grown = panel.opened(now);
+        let grown = panel.shade_alpha(now);
         let shade = shade(&mut self.draw);
         self.draw.picture(shade, DESIGN_W - SHADE_W, 0.0, SHADE_W, SHADE_H, grown);
         panel.draw(&mut self.draw, now);

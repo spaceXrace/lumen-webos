@@ -925,9 +925,22 @@ impl SettingsScreen {
             "tv-scripts" => match state {
                 None => Outcome::Toast((if cfg!(feature = "webos") { "Still checking the TV" } else { "Only on the TV" }).into(), false),
                 Some(s) if s.scripts == "unshipped" => Outcome::Toast("This build has no TV scripts in it".into(), true),
-                Some(_) => {
+                Some(s) => {
                     let at = dir.clone();
-                    tv::run_job(&live, id, &dir, move |done| root::install_tv_scripts(&at, move |ok| done(ok.map(|ok| (if ok { "TV scripts installed" } else { "Could not install the TV scripts" }).to_string()))));
+                    let was_missing = s.scripts == "missing";
+                    tv::run_job(&live, id, &dir, move |done| {
+                        root::install_tv_scripts(&at, move |ok| {
+                            done(ok.map(|ok| {
+                                match (ok, was_missing) {
+                                    (true, true) => "TV scripts installed",
+                                    (true, false) => "TV scripts updated",
+                                    (false, true) => "Could not install TV scripts",
+                                    (false, false) => "Could not update TV scripts",
+                                }
+                                .to_string()
+                            }))
+                        })
+                    });
                     Outcome::Stay
                 }
             },
@@ -1236,6 +1249,135 @@ impl SettingsScreen {
     pub fn point(&mut self, d: &Draw, x: f32, y: f32, now: u32) -> bool {
         self.start(d);
         self.point_with(Some(d), x, y, now)
+    }
+
+    pub fn wheel(&mut self, d: &Draw, delta_y: i32, pointer: Option<(f32, f32)>, now: u32) -> bool {
+        if delta_y == 0 {
+            return false;
+        }
+        self.start(d);
+        match self.page() {
+            Page::Root | Page::Group(_) | Page::Choice(_) | Page::RemoteButtons | Page::RemoteTarget(_) => {
+                let Some(count) = self.list_page().map(|l| l.rows.len()) else { return false };
+                if count == 0 {
+                    return false;
+                }
+                let in_view = ((VIEW_H - SHADOW_ROOM) / ROW_STEP) as usize;
+                let max_scroll = count.saturating_sub(in_view) as f32 * ROW_STEP;
+                let was_focus = self.focus();
+                if max_scroll > 0.0 {
+                    let target = (self.scroll.to_value() - delta_y as f32 * ROW_STEP).clamp(0.0, max_scroll);
+                    let scrolled = (target - self.scroll.to_value()).abs() > 0.5;
+                    if scrolled {
+                        self.scroll.go(target, self.ms(180.0), &EASE_SCROLL, now);
+                    }
+                    let pad = (ROW_STEP - ROW_H) / 2.0;
+                    let hovered = pointer.and_then(|(px, py)| {
+                        if px < ROW_X || px > ROW_X + ROW_W || py < VIEW_TOP || py > VIEW_TOP + VIEW_H {
+                            return None;
+                        }
+                        (0..count).find(|&i| {
+                            let row_y = VIEW_TOP + TRACK_TOP + i as f32 * ROW_STEP - target;
+                            py >= row_y - pad && py <= row_y + ROW_H + pad
+                        })
+                    });
+                    let next_focus = if let Some(i) = hovered {
+                        i
+                    } else {
+                        let first = (target / ROW_STEP).round() as usize;
+                        let last = (first + in_view.saturating_sub(1)).min(count - 1);
+                        was_focus.clamp(first, last)
+                    };
+                    if let Some(top) = self.stack.last_mut() {
+                        top.focus = next_focus;
+                    }
+                    if next_focus != was_focus {
+                        self.lift_to(self.focus_code(), now);
+                    }
+                    scrolled || next_focus != was_focus
+                } else {
+                    let next_focus = if delta_y > 0 { was_focus.saturating_sub(1) } else { (was_focus + 1).min(count - 1) };
+                    if next_focus != was_focus {
+                        if let Some(top) = self.stack.last_mut() {
+                            top.focus = next_focus;
+                        }
+                        self.lift_to(self.focus_code(), now);
+                        true
+                    } else {
+                        false
+                    }
+                }
+            }
+            Page::Grid(tab) => {
+                if self.held.is_some() {
+                    return false;
+                }
+                let count = self.grid_list(tab).0.len();
+                let total = count.div_ceil(GRID_COLUMNS) as f32 * GRID_STEP - GRID_GAP;
+                let max_scroll = (total - GRID_VIEW_H + GRID_END_ROOM).max(0.0);
+                if max_scroll <= 0.0 {
+                    return false;
+                }
+                let target = (self.grid_scroll.to_value() - delta_y as f32 * (GRID_STEP * 0.75)).clamp(0.0, max_scroll);
+                let scrolled = (target - self.grid_scroll.to_value()).abs() > 0.5;
+                if scrolled {
+                    self.grid_scroll.go(target, self.ms(180.0), &EASE_SCROLL, now);
+                }
+                if let Some((px, py)) = pointer {
+                    if py >= CONTENT_TOP - LIFT_ROOM && py <= CONTENT_TOP + GRID_VIEW_H + 2.0 * GRID_PAD {
+                        if let Some(i) = (0..count).find(|&i| {
+                            let tx = GRID_LEFT + (i % GRID_COLUMNS) as f32 * (TILE_W + TILE_GAP);
+                            let ty = CONTENT_TOP + GRID_PAD + (i / GRID_COLUMNS) as f32 * GRID_STEP - target;
+                            px >= tx - TILE_GAP / 2.0 && px <= tx + TILE_W + TILE_GAP / 2.0 && py >= ty - 14.0 && py <= ty + TILE_H + 40.0
+                        }) {
+                            let was = (self.zone, self.grid_index);
+                            self.zone = Zone::Content;
+                            self.grid_index = i;
+                            if was.0 == Zone::Button {
+                                self.button_lift.go(0.0, self.ms(160.0), &EASE_OUT, now);
+                            }
+                            if was != (self.zone, self.grid_index) {
+                                self.lift_to(self.focus_code(), now);
+                            }
+                        }
+                    }
+                }
+                scrolled
+            }
+            Page::Wallpaper => {
+                let count = self.wp_list(self.wp_shown).len();
+                let total = count.div_ceil(WP_COLUMNS) as f32 * WP_ROW_STEP;
+                let max_scroll = (total - WP_VIEW_H).max(0.0);
+                if max_scroll <= 0.0 {
+                    return false;
+                }
+                let target = (self.grid_scroll.to_value() - delta_y as f32 * (WP_ROW_STEP * 0.75)).clamp(0.0, max_scroll);
+                let scrolled = (target - self.grid_scroll.to_value()).abs() > 0.5;
+                if scrolled {
+                    self.grid_scroll.go(target, self.ms(180.0), &EASE_SCROLL, now);
+                }
+                if let Some((px, py)) = pointer {
+                    let top = CONTENT_TOP + CHIPS_H + 26.0;
+                    if py >= top - 20.0 && py <= top + WP_VIEW_H {
+                        if let Some(i) = (0..count).find(|&i| {
+                            let tx = ROWS_EDGE + (i % WP_COLUMNS) as f32 * WP_COL_STEP;
+                            let ty = top + (i / WP_COLUMNS) as f32 * WP_ROW_STEP - target;
+                            px >= tx - 20.0 && px <= tx + WP_THUMB_W + 20.0 && py >= ty - 14.0 && py <= ty + WP_THUMB_H + 50.0
+                        }) {
+                            let was = (self.zone, self.wp_index);
+                            self.zone = Zone::Content;
+                            self.wp_index = i;
+                            self.pill_alpha.go(0.22, self.ms(160.0), &EASE_OUT, now);
+                            if was != (self.zone, self.wp_index) {
+                                self.lift_to(self.focus_code(), now);
+                            }
+                        }
+                    }
+                }
+                scrolled
+            }
+            Page::Text(_) => false,
+        }
     }
 
     fn point_with(&mut self, d: Option<&Draw>, x: f32, y: f32, now: u32) -> bool {

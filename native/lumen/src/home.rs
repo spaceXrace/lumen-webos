@@ -131,7 +131,7 @@ const MENU_WARN: Style = Style { ink: [1.0, 0.36, 0.32], ..MENU_NAME };
 const FOLDER_TITLE: Style = Style { px: 32, weight: "600", spacing_em: -0.02, feature: "", ink: INK_ON_PHOTO, shadows: &[] };
 const FOLDER_LABEL: Style = Style { px: 22, weight: "600", spacing_em: -0.015, feature: "", ink: INK_ON_PHOTO, shadows: &LABEL_SHADOW };
 const TOAST: Style = Style { px: 26, weight: "500", spacing_em: 0.0, feature: "", ink: INK_ON_PHOTO, shadows: &TEXT_SHADOW };
-const TOAST_ERROR: Style = Style { ink: [0.878, 0.337, 0.31], ..TOAST };
+const TOAST_ERROR: Style = Style { ink: [1.0, 0.50, 0.46], ..TOAST };
 const ROW_TITLE: Style = Style { px: 26, weight: "600", spacing_em: -0.01, feature: "", ink: INK_ON_PHOTO, shadows: &ROW_TITLE_SHADOW };
 const INFO_LINE: Style = Style { px: 22, weight: "500", spacing_em: 0.0, feature: "", ink: WHITE, shadows: &INFO_SHADOW };
 const INFO_TITLE: Style = Style { px: 32, weight: "600", spacing_em: -0.015, feature: "", ink: WHITE, shadows: &INFO_SHADOW };
@@ -2059,7 +2059,7 @@ impl Home {
         let Some(message) = self.toast.as_mut() else { return };
         let style = if message.error { &TOAST_ERROR } else { &TOAST };
         let Some(t) = d.text(&message.text, style) else { return };
-        let Some((frame, alpha)) = message.frame((t.advance + 56.0) / 2.0, &d.look, self.reduce_motion, now) else {
+        let Some((frame, alpha)) = message.frame((t.advance + 68.0) / 2.0, &d.look, self.reduce_motion, now) else {
             self.toast = None;
             return;
         };

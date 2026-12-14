@@ -313,13 +313,13 @@ fn tv_status_command(app_dir: &str) -> Option<String> {
         return None;
     }
     let scripts = format!("{app_dir}/tv");
-    let check: Vec<String> = TV_SCRIPTS.iter().map(|f| format!("if [ ! -f {HOMEHOOK}/{f} ]; then m=1; elif ! cmp -s {scripts}/{f} {HOMEHOOK}/{f}; then d=1; fi")).collect();
+    let check: Vec<String> = TV_SCRIPTS.iter().map(|f| format!("if [ ! -f {HOMEHOOK}/{f} ]; then m=1; else e=1; cmp -s {scripts}/{f} {HOMEHOOK}/{f} || d=1; fi")).collect();
     Some(
         [
-            "m=0; d=0".to_string(),
+            "m=0; d=0; e=0".to_string(),
             check.join("; "),
-            format!("if [ ! -f {BOOT_HOOK} ]; then m=1; elif ! cmp -s {scripts}/60-homehook {BOOT_HOOK}; then d=1; fi"),
-            format!("if [ ! -d {scripts} ]; then echo scripts=unshipped; elif [ $m = 1 ]; then echo scripts=missing; elif [ $d = 1 ]; then echo scripts=old; else echo scripts=ok; fi"),
+            format!("if [ ! -f {BOOT_HOOK} ]; then m=1; else e=1; cmp -s {scripts}/60-homehook {BOOT_HOOK} || d=1; fi"),
+            format!("if [ ! -d {scripts} ]; then echo scripts=unshipped; elif [ $e = 0 ]; then echo scripts=missing; elif [ $m = 1 ] || [ $d = 1 ]; then echo scripts=old; else echo scripts=ok; fi"),
             web_state_command(),
             format!("[ -f {HOMEHOOK}/home-setup.sh ] && sh {HOMEHOOK}/home-setup.sh state"),
             format!("[ -f {HOMEHOOK}/privacy.sh ] && sh {HOMEHOOK}/privacy.sh state"),
@@ -484,6 +484,15 @@ pub fn write_remote_binds(text: &str, then: impl FnOnce(Result<String, String>) 
     run(Some(write_remote_binds_command(text)), 8000, then);
 }
 
+pub fn set_ambient_screensaver(on: bool) {
+    let command = if on {
+        format!("mkdir -p {HOMEHOOK} && touch {HOMEHOOK}/ambient-screensaver && rm -f {HOMEHOOK}/no-screensaver")
+    } else {
+        format!("rm -f {HOMEHOOK}/ambient-screensaver {HOMEHOOK}/no-screensaver")
+    };
+    run(Some(command), 6000, |_| {});
+}
+
 pub fn uninstall(id: &str, then: impl FnOnce(Result<bool, String>) + Send + 'static) {
     run(uninstall_command(id), 30000, move |out| then(out.map(|text| text.contains("gone"))));
 }
@@ -579,7 +588,7 @@ pub fn tv_status(app_dir: &str, then: impl FnOnce(Result<String, String>) + Send
 }
 
 pub fn install_tv_scripts(app_dir: &str, then: impl FnOnce(Result<bool, String>) + Send + 'static) {
-    run(install_tv_scripts_command(app_dir), 20000, move |out| then(out.map(|text| text.trim_end().ends_with("installed"))));
+    run(install_tv_scripts_command(app_dir), 45000, move |out| then(out.map(|text| text.trim_end().ends_with("installed"))));
 }
 
 pub fn home_setup(action: &str, then: impl FnOnce(Result<String, String>) + Send + 'static) {
