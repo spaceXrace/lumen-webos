@@ -436,7 +436,7 @@ aerial_stage_dir () {
   cp -f "$HH/aerial.html" "$dir/aerial.html" || return 1
   cp -f "$HH/aerial-videos.json" "$dir/aerial-videos.json" || return 1
   chmod 644 "$dir/aerial.html" "$dir/aerial-videos.json"
-  for f in Roboto-Bold.ttf Roboto-Medium.ttf; do
+  for f in Roboto-Bold.ttf Roboto-Medium.ttf Roboto-Regular.ttf; do
     [ -f "$HH/$f" ] && cp -f "$HH/$f" "$dir/fonts/$f" && chmod 644 "$dir/fonts/$f"
   done
   cat > "$dir/appinfo.json" <<EOF
@@ -507,7 +507,7 @@ aerial_sync_config () {
     [ -f "$HH/aerial.html" ] && cp -f "$HH/aerial.html" "$d/aerial.html" && chmod 644 "$d/aerial.html"
     [ -f "$HH/aerial-videos.json" ] && cp -f "$HH/aerial-videos.json" "$d/aerial-videos.json" && chmod 644 "$d/aerial-videos.json"
     mkdir -p "$d/fonts"
-    for f in Roboto-Bold.ttf Roboto-Medium.ttf; do
+    for f in Roboto-Bold.ttf Roboto-Medium.ttf Roboto-Regular.ttf; do
       [ -f "$HH/$f" ] && cp -f "$HH/$f" "$d/fonts/$f" && chmod 644 "$d/fonts/$f"
     done
     aerial_config "$d"

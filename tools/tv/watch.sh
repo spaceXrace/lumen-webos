@@ -602,6 +602,8 @@ except Exception:
 has_video = False
 try:
     for v in json.loads(raw_vo).get('video', []):
+        if v.get('appId') != app_id:
+            continue
         vi = v.get('videoInfo') or {}
         if int(vi.get('width') or 0) > 0:
             has_video = True

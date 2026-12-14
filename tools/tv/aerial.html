@@ -5,15 +5,15 @@
 <title>Lumen Aerial</title>
 <style>
   @font-face {
-    font-family: "RobotoBold";
-    src: url("fonts/Roboto-Bold.ttf") format("truetype");
-    font-weight: 700;
-    font-style: normal;
-  }
-  @font-face {
     font-family: "RobotoMedium";
     src: url("fonts/Roboto-Medium.ttf") format("truetype");
     font-weight: 500;
+    font-style: normal;
+  }
+  @font-face {
+    font-family: "RobotoRegular";
+    src: url("fonts/Roboto-Regular.ttf") format("truetype");
+    font-weight: 400;
     font-style: normal;
   }
   html, body {
@@ -26,7 +26,7 @@
     cursor: none;
     user-select: none;
     -webkit-user-select: none;
-    font-family: "RobotoMedium", "Roboto", -apple-system, sans-serif;
+    font-family: "RobotoRegular", "Roboto", -apple-system, sans-serif;
   }
   /* 1px short of fullscreen so webOS does not dismiss the screensaver on fullscreen video */
   #video {
@@ -38,7 +38,9 @@
     object-fit: cover;
     z-index: 0;
     background: #000;
+    display: none;
   }
+  #video.live { display: block; }
 
   /* Subtle dim veil + bottom gradient for calm OLED viewing */
   #scrim {
@@ -112,30 +114,31 @@
     align-items: baseline;
     gap: 12px;
     line-height: 0.96;
+    margin-left: -4px;
   }
   #time {
-    font-family: "RobotoBold", "Roboto", -apple-system, sans-serif;
-    font-size: 116px;
-    font-weight: 700;
-    letter-spacing: -0.025em;
+    font-family: "RobotoMedium", "Roboto", -apple-system, sans-serif;
+    font-size: 112px;
+    font-weight: 500;
+    letter-spacing: -0.02em;
     font-variant-numeric: tabular-nums;
     color: #ffffff;
     text-shadow: 0 4px 28px rgba(0, 0, 0, 0.6);
   }
   #period {
-    font-family: "RobotoMedium", "Roboto", -apple-system, sans-serif;
-    font-size: 34px;
-    font-weight: 500;
+    font-family: "RobotoRegular", "Roboto", -apple-system, sans-serif;
+    font-size: 32px;
+    font-weight: 400;
     letter-spacing: -0.01em;
     color: #ffffff;
     text-shadow: 0 2px 18px rgba(0, 0, 0, 0.6);
   }
   #date {
     margin-top: 12px;
-    font-family: "RobotoMedium", "Roboto", -apple-system, sans-serif;
+    font-family: "RobotoRegular", "Roboto", -apple-system, sans-serif;
     font-size: 30px;
-    font-weight: 500;
-    letter-spacing: -0.01em;
+    font-weight: 400;
+    letter-spacing: -0.005em;
     color: #ffffff;
     text-shadow: 0 2px 18px rgba(0, 0, 0, 0.6);
   }
@@ -364,6 +367,7 @@
     stallCount = 0;
     lastTime = -1;
     cover.classList.remove("clear", "fading");
+    video.classList.remove("live");
     video.src = url;
     try { video.load(); } catch (e) {}
     var p = video.play();
@@ -374,6 +378,7 @@
 
   video.addEventListener("playing", function () {
     if (closing) return;
+    video.classList.add("live");
     cover.classList.remove("fading");
     cover.classList.add("clear");
   });
@@ -396,6 +401,7 @@
   video.addEventListener("error", function () {
     if (!closing) {
       cover.classList.remove("clear", "fading");
+      video.classList.remove("live");
       setTimeout(playNext, 1500);
     }
   });
@@ -407,6 +413,7 @@
       stallCount++;
       if (stallCount === 6) {
         cover.classList.remove("clear", "fading");
+        video.classList.remove("live");
       }
       if (stallCount >= 12) {
         stallCount = 0;
