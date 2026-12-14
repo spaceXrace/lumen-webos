@@ -40,6 +40,12 @@ pub const REMOTE_BUTTONS: [(&str, &str); 6] = [
     ("1043", "LG Channels"),
     ("1086", "Alexa"),
 ];
+const SHIELD_HDMIS: [(&str, &str); 4] = [
+    ("com.webos.app.hdmi1", "HDMI 1"),
+    ("com.webos.app.hdmi2", "HDMI 2"),
+    ("com.webos.app.hdmi3", "HDMI 3"),
+    ("com.webos.app.hdmi4", "HDMI 4"),
+];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Group {
@@ -692,8 +698,88 @@ pub fn chosen(opt: &Opt, index: usize, config: &Value, cities: &[City], bt_audio
         "brightness-evening" => one("blEvening", whole(&value)),
         "brightness-night" => one("blNight", whole(&value)),
         "brightness-ramp" => one("blRamp", whole(&value)),
+        "shield-hdmi" => one("shieldPointerHdmi", value),
+        "shield-gain" => one("shieldPointerGain", value),
+        "shield-home-key" => one("shieldPointerHomeKey", value),
         _ => Ok(Vec::new()),
     }
+}
+
+pub fn shield_pointer_summary(config: &Value, tv: Option<&TvState>) -> String {
+    let Some(tv) = tv.filter(|t| t.scripts_ready()) else { return "Needs TV scripts".into() };
+    if !tv.shield_pointer {
+        return "Off".into();
+    }
+    let current = text(config, "shieldPointerHdmi", "com.webos.app.hdmi3");
+    let label = SHIELD_HDMIS.iter().find(|(id, _)| *id == current).map_or("HDMI 3", |(_, label)| label);
+    format!("On · {label}")
+}
+
+pub fn shield_pointer_options(config: &Value, tv: Option<&TvState>) -> Vec<Opt> {
+    let mut r = Rows { config, out: Vec::new() };
+    let ready = tv.filter(|t| t.scripts_ready());
+    let pointer_value = match ready {
+        None => "Needs TV scripts".to_string(),
+        Some(t) => on_off(t.shield_pointer),
+    };
+    let pointer_description = match ready {
+        Some(t) if t.shield_pointer_running => match t.shield_pointer_link.as_str() {
+            "ok" => "Running · Shield connected".to_string(),
+            _ => "Running · Shield offline".to_string(),
+        },
+        _ => format!("{}Pass LG Magic Remote pointer to an NVIDIA Shield over LAN.", if tv.is_some() && ready.is_none() { NEEDS_SCRIPTS } else { "" }),
+    };
+    r.action("shield-pointer", Group::Tv, "Shield pointer", pointer_description, pointer_value);
+
+    let hdmi_values: Vec<&str> = SHIELD_HDMIS.iter().map(|(id, _)| *id).collect();
+    let hdmi_labels: Vec<&str> = SHIELD_HDMIS.iter().map(|(_, label)| *label).collect();
+    r.named("shield-hdmi", Group::Tv, "Shield HDMI input", "The TV input the Shield is connected to. The pointer only turns on while this input is showing.", &hdmi_labels, &hdmi_values, "shieldPointerHdmi", "com.webos.app.hdmi3");
+
+    let host = text(config, "shieldPointerHost", "192.168.3.45").to_string();
+    let shown_host = if host.is_empty() { "Not set".to_string() } else { host.clone() };
+    r.out.push(Opt {
+        id: "shield-host",
+        group: Group::Tv,
+        label: "Shield IP address".into(),
+        description: "The Shield's address on your home network. Find it on the Shield under Settings > Device Preferences > About > Status, or in your router.".into(),
+        value: shown_host,
+        kind: Kind::Text { value: host, placeholder: "192.168.3.45" },
+    });
+
+    let gains = [0.3, 0.45, 0.65, 0.85];
+    let gain_labels = words(&["Slow", "Normal", "Fast", "Very fast"]);
+    let gain_now = number(config, "shieldPointerGain", 0.45);
+    let gain_at = gains.iter().position(|g| (g - gain_now).abs() < 1e-3).unwrap_or(1);
+    let gain_value = gain_labels[gain_at].clone();
+    r.out.push(Opt {
+        id: "shield-gain",
+        group: Group::Tv,
+        label: "Pointer speed".into(),
+        description: "How far the pointer travels on the Shield for each movement of the LG Magic Remote.".into(),
+        value: gain_value,
+        kind: Kind::List { labels: gain_labels, values: gains.iter().map(|g| json!(g)).collect(), at: gain_at, picks: None },
+    });
+
+    let home_key = if config["shieldPointerHomeKey"].as_i64() == Some(0) { 0 } else { 1023 };
+    r.listed("shield-home-key", Group::Tv, "Shield Home button", "Which Shield button the LG Home key presses while the pointer is active: the Shield Home Hub button, or nothing at all.", words(&["Home Hub button", "Off"]), vec![json!(1023), json!(0)], json!(home_key));
+
+    let reconnect_value = match ready {
+        Some(t) => match t.shield_pointer_link.as_str() {
+            "ok" => "Connected",
+            "down" => "Offline",
+            "no-key" => "No ADB key",
+            _ => "Run",
+        },
+        None => "Run",
+    };
+    r.action(
+        "shield-reconnect",
+        Group::Tv,
+        "Reconnect Shield",
+        "Restarts shield-uhid on the Shield over ADB, which recreates the virtual pointer device and reconnects the TV's input link.".into(),
+        reconnect_value.into(),
+    );
+    r.out
 }
 
 fn whole(value: &Value) -> Value {
@@ -882,6 +968,32 @@ mod tests {
         let config = json!({"brightnessOn": true, "blDayAt": "07:30", "blDay": 90, "blEveningAt": "18:00", "blEvening": 50, "blNightAt": "00:30", "blNight": 10, "blEye": "night", "blRamp": 30});
         assert_eq!(brightness_schedule(&config), "00:30 10 on\n07:30 90 off\n18:00 50 off\nramp 30\n");
         assert_eq!(brightness_schedule(&json!({})), "");
+    }
+
+    #[test]
+    fn shield_pointer_rows_default_and_write_their_config_keys() {
+        let on = TvState { scripts: "ok".into(), shield_pointer: true, shield_pointer_running: true, shield_pointer_link: "ok".into(), ..Default::default() };
+        assert_eq!(shield_pointer_summary(&json!({}), Some(&on)), "On · HDMI 3");
+        assert_eq!(shield_pointer_summary(&json!({"shieldPointerHdmi": "com.webos.app.hdmi1"}), Some(&TvState { shield_pointer: true, ..on.clone() })), "On · HDMI 1");
+        assert_eq!(shield_pointer_summary(&json!({}), Some(&TvState { shield_pointer: false, ..on.clone() })), "Off");
+        assert_eq!(shield_pointer_summary(&json!({}), Some(&TvState { scripts: "missing".into(), ..on.clone() })), "Needs TV scripts");
+        assert_eq!(shield_pointer_summary(&json!({}), None), "Needs TV scripts");
+        let all = shield_pointer_options(&json!({}), Some(&on));
+        assert_eq!(find(&all, "shield-pointer").value, "On");
+        assert_eq!(find(&all, "shield-pointer").description, "Running · Shield connected");
+        assert_eq!(find(&all, "shield-hdmi").value, "HDMI 3");
+        assert_eq!(find(&all, "shield-host").value, "192.168.3.45");
+        assert_eq!(find(&all, "shield-gain").value, "Normal");
+        assert_eq!(find(&all, "shield-home-key").value, "Home Hub button");
+        assert_eq!(find(&all, "shield-reconnect").value, "Connected");
+        let near = shield_pointer_options(&json!({"shieldPointerGain": 0.4500001, "shieldPointerHomeKey": 0}), Some(&on));
+        assert_eq!(find(&near, "shield-gain").value, "Normal");
+        assert_eq!(find(&near, "shield-home-key").value, "Off");
+        let cfg = json!({});
+        assert_eq!(chosen(find(&all, "shield-hdmi"), 0, &cfg, &[], &[]), Ok(vec![("shieldPointerHdmi".into(), json!("com.webos.app.hdmi1"))]));
+        assert_eq!(chosen(find(&all, "shield-gain"), 2, &cfg, &[], &[]), Ok(vec![("shieldPointerGain".into(), json!(0.65))]));
+        assert_eq!(chosen(find(&all, "shield-home-key"), 1, &cfg, &[], &[]), Ok(vec![("shieldPointerHomeKey".into(), json!(0))]));
+        assert!(all.iter().all(|o| o.group == Group::Tv));
     }
 
     #[test]

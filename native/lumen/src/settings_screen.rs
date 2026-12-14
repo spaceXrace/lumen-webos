@@ -144,6 +144,7 @@ enum Page {
     Text(&'static str),
     RemoteButtons,
     RemoteTarget(&'static str),
+    ShieldPointer,
 }
 
 struct Entry {
@@ -511,6 +512,15 @@ impl SettingsScreen {
         all
     }
 
+    fn find_option(&mut self, id: &'static str) -> Option<Opt> {
+        let all = self.options();
+        if let Some(o) = all.iter().find(|o| o.id == id) {
+            return Some(o.clone());
+        }
+        let tv = self.live.lock().ok().and_then(|l| l.tv.clone());
+        opts::shield_pointer_options(&self.config, tv.as_ref()).into_iter().find(|o| o.id == id)
+    }
+
     fn apply(&mut self, changes: &[(String, Value)]) {
         if let Some(config) = self.config.as_object_mut() {
             for (key, value) in changes {
@@ -743,6 +753,10 @@ impl SettingsScreen {
                     rows.insert(at, Row { label: "App buttons".into(), value: Some(opts::remote_binds_summary(&self.config)), chevron: true, ticked: None });
                     descriptions.insert(at, "Remap the dedicated app buttons on your remote (Netflix, Prime Video, Disney+, Rakuten TV, LG Channels, Alexa) to any HDMI input or installed app, or disable them. Requires LG Input Hook.".into());
                     acts.insert(at, Activate::Push(Page::RemoteButtons, 0));
+                    let tv = self.live.lock().ok().and_then(|l| l.tv.clone());
+                    rows.insert(at + 1, Row { label: "Shield pointer".into(), value: Some(opts::shield_pointer_summary(&self.config, tv.as_ref())), chevron: true, ticked: None });
+                    descriptions.insert(at + 1, "Pass the LG Magic Remote pointer to an NVIDIA Shield over LAN, while the Shield's HDMI input is showing.".into());
+                    acts.insert(at + 1, Activate::Push(Page::ShieldPointer, 0));
                 }
                 Some(ListPage { title: title.into(), glyph, rows, descriptions, acts })
             }
@@ -773,10 +787,27 @@ impl SettingsScreen {
                 Some(ListPage { title: name.into(), glyph: opts::POWER, descriptions: vec![desc; rows.len()], rows, acts: Vec::new() })
             }
             Page::Choice(id) => {
-                let o = all.iter().find(|o| o.id == id)?;
+                let o = self.find_option(id)?;
                 let Kind::List { labels, at, picks, .. } = &o.kind else { return None };
                 let rows = labels.iter().enumerate().map(|(i, l)| Row { label: l.clone(), value: None, chevron: false, ticked: Some(picks.as_ref().map_or(i == *at, |p| p.contains(&i))) }).collect();
                 Some(ListPage { title: o.label.clone(), glyph: group_named(o.group).1, descriptions: vec![o.description.clone(); labels.len()], rows, acts: Vec::new() })
+            }
+            Page::ShieldPointer => {
+                let (tv, busy) = match self.live.lock() {
+                    Ok(l) => (l.tv.clone(), l.busy.clone()),
+                    Err(_) => (None, String::new()),
+                };
+                let list = opts::shield_pointer_options(&self.config, tv.as_ref());
+                let rows: Vec<Row> = list
+                    .iter()
+                    .map(|o| {
+                        let value = if matches!(o.id, "shield-pointer" | "shield-reconnect") && busy == o.id { "Working".to_string() } else { o.value.clone() };
+                        Row { label: o.label.clone(), value: Some(value), chevron: o.opens_a_page(), ticked: None }
+                    })
+                    .collect();
+                let descriptions: Vec<String> = list.iter().map(|o| o.description.clone()).collect();
+                let acts: Vec<Activate> = list.iter().map(|o| Activate::Option(o.id)).collect();
+                Some(ListPage { title: "Shield pointer".into(), glyph: opts::POWER, rows, descriptions, acts })
             }
             _ => None,
         }
@@ -877,8 +908,7 @@ impl SettingsScreen {
     }
 
     fn activate_option(&mut self, id: &'static str, now: u32) -> Outcome {
-        let all = self.options();
-        let Some(o) = all.iter().find(|o| o.id == id).cloned() else { return Outcome::Stay };
+        let Some(o) = self.find_option(id) else { return Outcome::Stay };
         match &o.kind {
             Kind::Text { value, .. } => {
                 self.typed = value.clone();
@@ -1012,6 +1042,9 @@ impl SettingsScreen {
             "aerial-nosignal" if s.aerial_nosignal => "aerialNoSignalOff",
             "aerial-nosignal" => "aerialNoSignalOn",
             "aerial-test" => "aerialSaverTest",
+            "shield-pointer" if s.shield_pointer => "shieldPointerOff",
+            "shield-pointer" => "shieldPointerOn",
+            "shield-reconnect" => "shieldPointerReconnect",
             "inputhook-nomute" if s.inputhook_nomute => {
                 tv::run_job(live, id, dir, |done| root::home_setup("remoteBinds", move |r| done(r.map(|_| "Input Hook NoMute is installed".to_string()))));
                 return Outcome::Stay;
@@ -1040,7 +1073,7 @@ impl SettingsScreen {
             "privacy-updates" => "updatesOn",
             _ => return Outcome::Stay,
         };
-        if ["tv-home", "tv-power-on", "lg-home", "retire-web", "bt-reconnect-suppress", "unfuck-mute", "aerial-saver", "aerial-nosignal", "aerial-test"].contains(&id) || id.starts_with("overlay-") {
+        if ["tv-home", "tv-power-on", "lg-home", "retire-web", "bt-reconnect-suppress", "unfuck-mute", "aerial-saver", "aerial-nosignal", "aerial-test", "shield-pointer", "shield-reconnect"].contains(&id) || id.starts_with("overlay-") {
             tv::run_job(live, id, dir, move |done| root::home_setup(action, done));
         } else {
             tv::run_job(live, id, dir, move |done| root::privacy(action, done));
@@ -1176,7 +1209,7 @@ impl SettingsScreen {
 
     fn hit_with(&mut self, d: Option<&Draw>, x: f32, y: f32, now: u32) -> bool {
         match self.page() {
-            Page::Root | Page::Group(_) | Page::Choice(_) | Page::RemoteButtons | Page::RemoteTarget(_) => {
+            Page::Root | Page::Group(_) | Page::Choice(_) | Page::RemoteButtons | Page::RemoteTarget(_) | Page::ShieldPointer => {
                 if x < ROW_X || x > ROW_X + ROW_W || y < VIEW_TOP || y > VIEW_TOP + VIEW_H {
                     return false;
                 }
@@ -1275,7 +1308,7 @@ impl SettingsScreen {
         }
         self.start(d);
         match self.page() {
-            Page::Root | Page::Group(_) | Page::Choice(_) | Page::RemoteButtons | Page::RemoteTarget(_) => {
+            Page::Root | Page::Group(_) | Page::Choice(_) | Page::RemoteButtons | Page::RemoteTarget(_) | Page::ShieldPointer => {
                 let Some(count) = self.list_page().map(|l| l.rows.len()) else { return false };
                 if count == 0 {
                     return false;
@@ -1400,7 +1433,7 @@ impl SettingsScreen {
 
     fn point_with(&mut self, d: Option<&Draw>, x: f32, y: f32, now: u32) -> bool {
         let changed = match self.page() {
-            Page::Root | Page::Group(_) | Page::Choice(_) | Page::RemoteButtons | Page::RemoteTarget(_) => {
+            Page::Root | Page::Group(_) | Page::Choice(_) | Page::RemoteButtons | Page::RemoteTarget(_) | Page::ShieldPointer => {
                 if x < ROW_X || x > ROW_X + ROW_W || y < VIEW_TOP || y > VIEW_TOP + VIEW_H {
                     false
                 } else if let Some(count) = self.list_page().map(|l| l.rows.len()) {
@@ -1564,8 +1597,7 @@ impl SettingsScreen {
                     return out;
                 }
                 if let Page::Choice(id) = self.page() {
-                    let all = self.options();
-                    let Some(o) = all.iter().find(|o| o.id == id).cloned() else { return Outcome::Stay };
+                    let Some(o) = self.find_option(id) else { return Outcome::Stay };
                     let picks = matches!(o.kind, Kind::List { picks: Some(_), .. });
                     let out = self.choose(&o, focus);
                     if !picks && !matches!(out, Outcome::Toast(..)) {
@@ -1711,6 +1743,14 @@ impl SettingsScreen {
                 2 => self.typed.clear(),
                 _ => {
                     let value = self.typed.trim().to_string();
+                    if id == "shield-host" {
+                        if value.is_empty() {
+                            return Outcome::Toast("Type the Shield's IP address first".into(), false);
+                        }
+                        let out = self.changed(vec![("shieldPointerHost".into(), Value::String(value))]);
+                        self.pop(now);
+                        return out;
+                    }
                     if let Ok(mut live) = self.live.lock() {
                         if id == "immich-url" {
                             live.immich.url = value;
@@ -1758,6 +1798,7 @@ impl SettingsScreen {
             Page::Choice(id) | Page::Text(id) => id.to_string(),
             Page::RemoteButtons => "app buttons".into(),
             Page::RemoteTarget(code) => format!("remote-{code}"),
+            Page::ShieldPointer => "shield pointer".into(),
         };
         let focused = match self.page() {
             Page::Grid(_) if self.zone == Zone::Button => json!([{"part": "settings__button--focused", "label": if self.reordering { "Done" } else { "Re-order" }}]),
@@ -2007,8 +2048,7 @@ impl SettingsScreen {
     }
 
     fn draw_text_page(&mut self, d: &mut Draw, id: &'static str, dx: f32, alpha: f32, now: u32) {
-        let all = self.options();
-        let Some(o) = all.iter().find(|o| o.id == id).cloned() else { return };
+        let Some(o) = self.find_option(id) else { return };
         let placeholder = match &o.kind {
             Kind::Text { placeholder, .. } => *placeholder,
             _ => "",

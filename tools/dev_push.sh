@@ -58,16 +58,20 @@ APPS=/media/developer/apps/usr/palm/applications
 NATIVE=$APPS/com.samrenfrew.lumen.native
 OVERLAY=$APPS/com.samrenfrew.lumen.native.overlay
 
-echo "==> Uploading binary, aerial.html, home-setup.sh, and watch.sh to $LUMEN_TV_HOST..."
+echo "==> Uploading binary, aerial.html, TV scripts, and 60-homehook to $LUMEN_TV_HOST..."
 scp -q "$BIN" "$LUMEN_TV_HOST:/tmp/lumen.dev.bin"
 scp -q "$ROOT/tools/tv/aerial.html" "$LUMEN_TV_HOST:/tmp/aerial.dev.html"
 scp -q "$ROOT/tools/tv/home-setup.sh" "$LUMEN_TV_HOST:/tmp/home-setup.dev.sh"
 scp -q "$ROOT/tools/tv/watch.sh" "$LUMEN_TV_HOST:/tmp/watch.dev.sh"
+scp -q "$ROOT/tools/tv/shield-pointer.sh" "$LUMEN_TV_HOST:/tmp/shield-pointer.dev.sh"
+scp -q "$ROOT/tools/tv/shield-pointer.py" "$LUMEN_TV_HOST:/tmp/shield-pointer.dev.py"
+scp -q "$ROOT/tools/tv/shield-uhid" "$LUMEN_TV_HOST:/tmp/shield-uhid.dev"
+scp -q "$ROOT/tools/tv/60-homehook" "$LUMEN_TV_HOST:/tmp/60-homehook.dev"
 
 echo "==> Swapping binary, syncing scripts, and relaunching Lumen..."
 ssh -o BatchMode=no "$LUMEN_TV_HOST" "
   set -e
-  [ -d '$NATIVE' ] || { echo 'Lumen Native is not installed on the TV yet (run with --ipk first)' >&2; rm -f /tmp/lumen.dev.bin /tmp/aerial.dev.html /tmp/home-setup.dev.sh /tmp/watch.dev.sh; exit 1; }
+  [ -d '$NATIVE' ] || { echo 'Lumen Native is not installed on the TV yet (run with --ipk first)' >&2; rm -f /tmp/lumen.dev.bin /tmp/aerial.dev.html /tmp/home-setup.dev.sh /tmp/watch.dev.sh /tmp/shield-pointer.dev.sh /tmp/shield-pointer.dev.py /tmp/shield-uhid.dev /tmp/60-homehook.dev; exit 1; }
   luna-send -n 1 luna://com.webos.applicationManager/closeByAppId '{\"id\":\"com.samrenfrew.lumen.native\"}' >/dev/null 2>&1 || true
   luna-send -n 1 luna://com.webos.applicationManager/closeByAppId '{\"id\":\"com.samrenfrew.lumen.native.overlay\"}' >/dev/null 2>&1 || true
   killall lumen lumen-overlay 2>/dev/null || true
@@ -80,19 +84,30 @@ ssh -o BatchMode=no "$LUMEN_TV_HOST" "
     cp -f /tmp/aerial.dev.html '$NATIVE/tv/aerial.html' && chmod 644 '$NATIVE/tv/aerial.html'
     cp -f /tmp/home-setup.dev.sh '$NATIVE/tv/home-setup.sh' && chmod 755 '$NATIVE/tv/home-setup.sh'
     cp -f /tmp/watch.dev.sh '$NATIVE/tv/watch.sh' && chmod 755 '$NATIVE/tv/watch.sh'
+    cp -f /tmp/shield-pointer.dev.sh '$NATIVE/tv/shield-pointer.sh' && chmod 755 '$NATIVE/tv/shield-pointer.sh'
+    cp -f /tmp/shield-pointer.dev.py '$NATIVE/tv/shield-pointer.py' && chmod 755 '$NATIVE/tv/shield-pointer.py'
+    cp -f /tmp/shield-uhid.dev '$NATIVE/tv/shield-uhid' && chmod 755 '$NATIVE/tv/shield-uhid'
+    cp -f /tmp/60-homehook.dev '$NATIVE/tv/60-homehook' && chmod 755 '$NATIVE/tv/60-homehook'
   fi
   if [ -d /var/lib/homehook ]; then
     cp -f /tmp/aerial.dev.html /var/lib/homehook/aerial.html && chmod 644 /var/lib/homehook/aerial.html
     cp -f /tmp/home-setup.dev.sh /var/lib/homehook/home-setup.sh && chmod 755 /var/lib/homehook/home-setup.sh
     cp -f /tmp/watch.dev.sh /var/lib/homehook/watch.sh && chmod 755 /var/lib/homehook/watch.sh
+    cp -f /tmp/shield-pointer.dev.sh /var/lib/homehook/shield-pointer.sh && chmod 755 /var/lib/homehook/shield-pointer.sh
+    cp -f /tmp/shield-pointer.dev.py /var/lib/homehook/shield-pointer.py && chmod 755 /var/lib/homehook/shield-pointer.py
+    cp -f /tmp/shield-uhid.dev /var/lib/homehook/shield-uhid && chmod 755 /var/lib/homehook/shield-uhid
+    cp -f /tmp/60-homehook.dev /var/lib/homehook/60-homehook && chmod 755 /var/lib/homehook/60-homehook
     sh /var/lib/homehook/home-setup.sh aerial-saver sync >/dev/null 2>&1 || true
     sh /var/lib/homehook/home-setup.sh guard >/dev/null 2>&1 || true
+  fi
+  if [ -d /var/lib/webosbrew/init.d ]; then
+    cp -f /tmp/60-homehook.dev /var/lib/webosbrew/init.d/60-homehook && chmod 755 /var/lib/webosbrew/init.d/60-homehook
   fi
   if [ -x /var/lib/webosbrew/init.d/60-homehook ]; then
     /var/lib/webosbrew/init.d/60-homehook restart >/dev/null 2>&1 || true
   fi
   luna-send -n 1 luna://com.webos.applicationManager/closeByAppId '{\"id\":\"com.samrenfrew.lumen.nosignal\"}' >/dev/null 2>&1 || true
-  rm -f /tmp/lumen.dev.bin /tmp/aerial.dev.html /tmp/home-setup.dev.sh /tmp/watch.dev.sh
+  rm -f /tmp/lumen.dev.bin /tmp/aerial.dev.html /tmp/home-setup.dev.sh /tmp/watch.dev.sh /tmp/shield-pointer.dev.sh /tmp/shield-pointer.dev.py /tmp/shield-uhid.dev /tmp/60-homehook.dev
   luna-send -n 1 luna://com.webos.applicationManager/launch '{\"id\":\"com.samrenfrew.lumen.native\"}' >/dev/null 2>&1
 "
 echo "==> Live on TV!"

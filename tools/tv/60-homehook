@@ -3,7 +3,7 @@
 # power-on guard (home-setup.sh guard: undoes both if Lumen is uninstalled) and stop LG's tracking services again if Settings > Privacy has
 # that on (privacy.sh boot). Never blocks boot.
 # `60-homehook restart` (Lumen's Settings > System > TV scripts, after copying new scripts in): stops both watchers first, so the new ones run.
-# Uninstall: rm /var/lib/webosbrew/init.d/60-homehook; kill the watchers (killall watch.sh resume.sh).
+# Uninstall: rm /var/lib/webosbrew/init.d/60-homehook; kill the watchers (killall watch.sh resume.sh shield-pointer.sh).
 export PATH="/bin:/sbin:/usr/bin:/usr/sbin:$PATH"
 H=/var/lib/homehook
 running() {
@@ -46,17 +46,18 @@ force_stop() {
 }
 if [ "$1" = restart ]; then
   stopped=0
-  for s in $H/watch.sh $H/stadia.sh $H/resume.sh; do stop "$s" && stopped=1; done
+  for s in $H/watch.sh $H/stadia.sh $H/resume.sh $H/shield-pointer.sh; do stop "$s" && stopped=1; done
   if [ "$stopped" = 1 ]; then
     sleep 1
     forced=0
-    for s in $H/watch.sh $H/stadia.sh $H/resume.sh; do force_stop "$s" && forced=1; done
+    for s in $H/watch.sh $H/stadia.sh $H/resume.sh $H/shield-pointer.sh; do force_stop "$s" && forced=1; done
     [ "$forced" = 1 ] && sleep 1
   fi
   rm -f $H/stadia.sh
 fi
 start $H/watch.sh
 start $H/resume.sh
+[ -f $H/shield-pointer ] && start $H/shield-pointer.sh
 [ -f $H/home-setup.sh ] && { setsid nohup sh $H/home-setup.sh guard </dev/null >/dev/null 2>&1 & }
 [ -f $H/privacy.sh ] && [ "$1" != restart ] && { setsid nohup sh $H/privacy.sh boot </dev/null >/dev/null 2>&1 & }
 exit 0

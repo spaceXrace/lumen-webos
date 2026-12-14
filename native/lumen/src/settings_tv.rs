@@ -35,6 +35,9 @@ pub struct TvState {
     pub inputhook_nomute: bool,
     pub aerial_saver: bool,
     pub aerial_nosignal: bool,
+    pub shield_pointer: bool,
+    pub shield_pointer_running: bool,
+    pub shield_pointer_link: String,
 }
 
 pub const OVERLAY_FEATURES: [&str; 5] = ["guide", "quick", "saver", "dock", "banner"];
@@ -66,6 +69,9 @@ pub fn parse_tv_state(text: &str) -> TvState {
         inputhook_nomute: field("inputhook_nomute") == "on",
         aerial_saver: field("aerial_saver") == "on",
         aerial_nosignal: field("aerial_nosignal") == "on",
+        shield_pointer: field("shield_pointer") == "on",
+        shield_pointer_running: field("shield_pointer_running") == "yes",
+        shield_pointer_link: field("shield_pointer_link"),
     }
 }
 
@@ -382,6 +388,8 @@ fn clean_notice(text: &str) -> String {
         "retire-web: ",
         "retire-side: ",
         "remote-binds: ",
+        "shield-pointer: ",
+        "shield-reconnect: ",
         "lg-home: ",
     ] {
         if let Some(rest) = s.strip_prefix(prefix) {
@@ -415,6 +423,9 @@ fn job_toast(id: &str, out: Result<String, String>) -> Option<(String, bool)> {
                 "tv-scripts" | "tv-restart" | "side-overlay" | "side-update" | "inputhook-nomute" if !last.is_empty() => Some((clean_notice(last), false)),
                 "tv-power-on" | "privacy-updates" => Some(("Restart the TV to apply".into(), false)),
                 "retire-web" => Some((if lower.contains("next restart") { "Old Lumen will be removed on restart" } else { "Old Lumen removed" }.into(), false)),
+                "shield-pointer" | "shield-reconnect" if !last.is_empty() => Some((clean_notice(last), false)),
+                "shield-pointer" => Some(("Shield pointer updated".into(), false)),
+                "shield-reconnect" => Some(("Shield reconnected".into(), false)),
                 _ => None,
             }
         }
@@ -469,6 +480,19 @@ mod tests {
         assert!(state.hosts && !state.services);
         assert_eq!(state.power_on_loaded, "unknown");
         assert!(!state.power_on_pending());
+    }
+
+    #[test]
+    fn the_shield_pointer_state_lines_are_read() {
+        let state = parse_tv_state("shield_pointer=on\nshield_pointer_running=yes\nshield_pointer_link=ok\n");
+        assert!(state.shield_pointer && state.shield_pointer_running);
+        assert_eq!(state.shield_pointer_link, "ok");
+        let off = parse_tv_state("shield_pointer=off\nshield_pointer_running=no\nshield_pointer_link=no-key\n");
+        assert!(!off.shield_pointer && !off.shield_pointer_running);
+        assert_eq!(off.shield_pointer_link, "no-key");
+        let missing = parse_tv_state("home=x\n");
+        assert!(!missing.shield_pointer && !missing.shield_pointer_running);
+        assert_eq!(missing.shield_pointer_link, "");
     }
 
     #[test]

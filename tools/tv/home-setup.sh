@@ -28,6 +28,8 @@
 #                                       off. Writes only the flag watch.sh reads (overlay-<feature>-off); nothing is installed or removed.
 #   sh home-setup.sh retire-side        uninstalls the old side apps (Lumen Guide, Quick Settings and Screensaver), once Lumen Overlay is
 #                                       installed. The guard does it too.
+#   sh home-setup.sh shield-pointer on|off|reconnect
+#                                       enables/disables the Shield pointer bridge (shield-pointer.py) or retries its Shield ADB bootstrap.
 #   sh home-setup.sh guard              run at each boot (and each TV scripts restart) by 60-homehook: undoes the mounts if no Lumen
 #                                       build is installed, mounts them again, and removes the power-on copy if a firmware update
 #                                       changed LG's own file.
@@ -177,6 +179,102 @@ do_state () {
   if installed "$NOMUTE_APP"; then echo inputhook_nomute=on; else echo inputhook_nomute=off; fi
   if [ -f "$AERIAL_FLAG" ] && aerial_mounted; then echo aerial_saver=on; else echo aerial_saver=off; fi
   if [ -f "$NOSIGNAL_FLAG" ]; then echo aerial_nosignal=on; else echo aerial_nosignal=off; fi
+  if [ -f "$HH/shield-pointer" ]; then echo shield_pointer=on; else echo shield_pointer=off; fi
+  if shield_pointer_running; then echo shield_pointer_running=yes; else echo shield_pointer_running=no; fi
+  echo "shield_pointer_link=$(shield_pointer_link_state)"
+}
+
+shield_pointer_pids () {
+  for f in $(grep -alF "shield-pointer" /proc/[0-9]*/cmdline 2>/dev/null); do
+    p=${f%/cmdline}
+    cmd=$({ tr '\0' ' ' < "$f"; } 2>/dev/null)
+    case "$cmd" in
+      *shield-pointer.sh*|*shield-pointer.py*) echo "${p#/proc/}" ;;
+    esac
+  done
+}
+
+stray_pointer_bridge_pids () {
+  for f in $(grep -alF "lg_pointer_bridge.py" /proc/[0-9]*/cmdline 2>/dev/null); do
+    p=${f%/cmdline}
+    cmd=$({ tr '\0' ' ' < "$f"; } 2>/dev/null)
+    case "$cmd" in
+      *python*lg_pointer_bridge.py*) echo "${p#/proc/}" ;;
+    esac
+  done
+}
+
+all_pointer_pids () { shield_pointer_pids; stray_pointer_bridge_pids; }
+shield_pointer_running () { [ -n "$(shield_pointer_pids)" ]; }
+
+shield_pointer_link_state () {
+  if shield_pointer_running; then
+    st=$(cat /tmp/shield-pointer.state 2>/dev/null | tr -d ' \n\r')
+    case "$st" in ok|down) echo "$st" ;; *) echo down ;; esac
+  else
+    if [ ! -f "$HH/shield-adbkey" ]; then echo no-key; else echo down; fi
+  fi
+}
+
+stop_stray_pointer_bridge () {
+  pids=$(stray_pointer_bridge_pids)
+  [ -n "$pids" ] || return 0
+  kill -TERM $pids 2>/dev/null
+  i=0
+  while [ $i -lt 15 ] && [ -n "$(stray_pointer_bridge_pids)" ]; do
+    sleep 0.2 2>/dev/null || sleep 1
+    i=$((i + 1))
+  done
+  pids=$(stray_pointer_bridge_pids)
+  [ -n "$pids" ] && kill -KILL $pids 2>/dev/null
+  return 0
+}
+
+shield_pointer_on () {
+  touch "$HH/shield-pointer"
+  stop_stray_pointer_bridge
+  if ! shield_pointer_running; then
+    [ -x "$HH/shield-pointer.sh" ] || { say "Shield pointer: $HH/shield-pointer.sh is not installed"; return 1; }
+    setsid nohup "$HH/shield-pointer.sh" </dev/null >/dev/null 2>&1 &
+    i=0
+    while [ $i -lt 15 ] && ! shield_pointer_running; do
+      sleep 0.1 2>/dev/null || sleep 1
+      i=$((i + 1))
+    done
+  fi
+  sleep 0.3 2>/dev/null || sleep 1
+  st=$(cat /tmp/shield-pointer.state 2>/dev/null | tr -d ' \n\r')
+  if [ "$st" != ok ] && command -v python3 >/dev/null 2>&1 && [ -f "$HH/shield-pointer.py" ]; then
+    out=$(python3 "$HH/shield-pointer.py" --bootstrap-only 2>&1)
+    [ -n "$out" ] && say "$out"
+    sleep 0.2 2>/dev/null || true
+  fi
+  say "Shield pointer on ($(shield_pointer_link_state))"
+  return 0
+}
+
+shield_pointer_off () {
+  rm -f "$HH/shield-pointer"
+  pids=$(all_pointer_pids)
+  [ -n "$pids" ] && kill -TERM $pids 2>/dev/null
+  i=0
+  while [ $i -lt 15 ] && [ -n "$(all_pointer_pids)" ]; do
+    sleep 0.2 2>/dev/null || sleep 1
+    i=$((i + 1))
+  done
+  pids=$(all_pointer_pids)
+  [ -n "$pids" ] && kill -KILL $pids 2>/dev/null
+  rm -f /tmp/shield-pointer.state
+  say "Shield pointer off"
+}
+
+shield_pointer_reconnect () {
+  command -v python3 >/dev/null 2>&1 || { echo "Shield ADB failed: python3 not found"; return 1; }
+  [ -f "$HH/shield-pointer.py" ] || { echo "Shield ADB failed: shield-pointer.py not installed"; return 1; }
+  out=$(python3 "$HH/shield-pointer.py" --bootstrap-only 2>&1)
+  rc=$?
+  if [ -n "$out" ]; then echo "$out"; log "shield-pointer: $out"; fi
+  return $rc
 }
 
 lghome_pids () {   # LG's own Home: the Flutter runner given its id (webOS 25), or its own program on older firmware
@@ -1085,6 +1183,7 @@ case "$1" in
   bt-reconnect-suppress) bt_reconnect_suppress "$2" ;;
   unfuck-mute) unfuck_mute "$2" ;;
   remote-binds) remote_binds ;;
+  shield-pointer) case "$2" in on) shield_pointer_on ;; off) shield_pointer_off ;; reconnect) shield_pointer_reconnect ;; *) echo "usage: shield-pointer on|off|reconnect"; exit 2 ;; esac ;;
   lg-home) lg_home ;;
   lg-home-return) lg_home_return ;;
   guard) do_guard ;;
