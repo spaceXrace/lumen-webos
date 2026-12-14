@@ -303,7 +303,7 @@ export function writeLogos (appDir: string, logos: {name: string; b64: string}[]
 
 /** The TV-side scripts shipped in the app's tv/ folder (vite.config.ts TV_SCRIPTS) and installed under HOMEHOOK; 60-homehook goes in the
  *  Homebrew Channel's boot folder, and hosts-extra is copied only when the TV has none (it is yours to edit). */
-const TV_SCRIPTS = ['watch.sh', 'stadia.sh', 'resume.sh', 'home-setup.sh', 'privacy.sh', 'gear.sh'] as const;
+const TV_SCRIPTS = ['watch.sh', 'resume.sh', 'home-setup.sh', 'privacy.sh', 'gear.sh'] as const;
 const BOOT_DIR = '/var/lib/webosbrew/init.d';
 const BOOT_HOOK = `${BOOT_DIR}/60-homehook`;
 

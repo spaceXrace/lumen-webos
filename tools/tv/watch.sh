@@ -80,8 +80,9 @@ AERIAL_COPY=/var/lib/homehook/aerial-app
 AERIAL_FLAG=/var/lib/homehook/aerial-saver
 NOSIGNAL_FLAG=/var/lib/homehook/aerial-nosignal
 NOSIGNAL_APP=com.samrenfrew.lumen.nosignal
+HDMI_LABELS=/tmp/homehook-hdmi-labels
 nosig_hdmi=""              # HDMI appId that triggered No-Signal player
-nosig_last_conn=""         # last connected state (0/1) while No-Signal player is up
+nosig_proc_snap=""         # last /proc HDMI signal snapshot while No-Signal player is up
 SAVER_BL=/tmp/lumen-saver-backlight   # the backlight before Lumen Screensaver lowered it, kept until it is put back
 LUMEN_CONFIG=/var/lib/homehook/lumen-config.json
 IMMICH_CONFIG=/var/lib/homehook/immich.json
@@ -124,7 +125,6 @@ tvdue=1                    # tv.json still to be written into Lumen Screensaver'
 aerial_mtime=""            # last mtime of LUMEN_CONFIG synced to aerial.json
 aerial_dim=0               # 1 while Aerial screensaver has lowered the backlight
 nosig_ticks=0              # consecutive ticks on an HDMI input with no signal
-nosig_up=0                 # 1 while Aerial No-Signal is showing over an HDMI input
 # prints the Lumen build in front, if any
 me_in_front() {
   for id in $ME; do case "$1" in *'"appId":"'$id'"'*) echo "$id"; return 0 ;; esac; done
@@ -466,6 +466,7 @@ mem_log() {
   fi
   echo "$(date '+%F %T') level=$lvl usable=$use $mem load=$(cut -d' ' -f1 /proc/loadavg) |$apps$why" >> "$MEMLOG"
   [ "$(wc -l < "$MEMLOG")" -gt 4000 ] && tail -n 3000 "$MEMLOG" > "$MEMLOG.tmp" && mv "$MEMLOG.tmp" "$MEMLOG"
+  [ -f /tmp/homehook.log ] && [ "$(wc -l < /tmp/homehook.log)" -gt 1000 ] && tail -n 500 /tmp/homehook.log > /tmp/homehook.log.tmp && mv /tmp/homehook.log.tmp /tmp/homehook.log
 }
 
 # Hyperion: on 2026-11-25 hyperiond hung at boot without opening its ports, so the LEDs stayed dark until it was killed and its loader started
@@ -489,6 +490,190 @@ hyperion_check() {
   else
     hypstuck=$hpid
   fi
+}
+
+# true if $2 (videooutput/getStatus JSON) has a video entry for app $1 with a non-zero width, ignoring display geometry
+vo_has_video() {
+  printf '%s\n' "$2" | awk -v app="$1" '
+    function jstr(obj, key,   pat, i, c, out, len) {
+      pat = "\"" key "\"[[:space:]]*:[[:space:]]*\""
+      if (!match(obj, pat)) return ""
+      i = RSTART + RLENGTH; len = length(obj); out = ""
+      for (; i <= len; i++) {
+        c = substr(obj, i, 1)
+        if (c == "\\") { i++; out = out substr(obj, i, 1); continue }
+        if (c == "\"") break
+        out = out c
+      }
+      return out
+    }
+    function strip(obj, key,   pat, i, c, d, end, len, str) {
+      pat = "\"" key "\"[[:space:]]*:[[:space:]]*[{]"
+      while (match(obj, pat)) {
+        i = RSTART + RLENGTH - 1; len = length(obj); d = 0; end = 0; str = 0
+        for (; i <= len; i++) {
+          c = substr(obj, i, 1)
+          if (str) {
+            if (c == "\\") i++
+            else if (c == "\"") str = 0
+            continue
+          }
+          if (c == "\"") { str = 1; continue }
+          if (c == "{") d++
+          else if (c == "}") { d--; if (d == 0) { end = i; break } }
+        }
+        if (!end) break
+        obj = substr(obj, 1, RSTART - 1) substr(obj, end + 1)
+      }
+      return obj
+    }
+    { vo = vo $0 "\n" }
+    END {
+      if (!match(vo, /"video"[[:space:]]*:[[:space:]]*\[/)) exit 1
+      i = RSTART + RLENGTH; len = length(vo)
+      d = 0; str = 0; start = 0
+      for (; i <= len; i++) {
+        c = substr(vo, i, 1)
+        if (str) {
+          if (c == "\\") i++
+          else if (c == "\"") str = 0
+          continue
+        }
+        if (c == "\"") { str = 1; continue }
+        if (c == "{") { if (d == 0) start = i; d++ }
+        else if (c == "}") {
+          d--
+          if (d == 0 && start > 0) {
+            obj = substr(vo, start, i - start + 1); start = 0
+            if (jstr(obj, "appId") == app) {
+              obj = strip(obj, "displayOutput")
+              obj = strip(obj, "outputRegion")
+              if (match(obj, /"width"[[:space:]]*:[[:space:]]*[1-9][0-9]*/)) exit 0
+            }
+          }
+        } else if (c == "]" && d == 0) break
+      }
+      exit 1
+    }
+  '
+}
+
+# friendly label for HDMI app $1, from $HDMI_LABELS filled once per boot by a single eim call
+hdmi_label() {
+  if [ ! -f "$HDMI_LABELS" ]; then
+    eim_info=$(luna-send -n 1 luna://com.webos.service.eim/getAllInputStatus '{}' </dev/null 2>/dev/null)
+    printf '%s\n' "$eim_info" | awk '
+      function jstr(obj, key,   pat, i, c, out, len) {
+        pat = "\"" key "\"[[:space:]]*:[[:space:]]*\""
+        if (!match(obj, pat)) return ""
+        i = RSTART + RLENGTH; len = length(obj); out = ""
+        for (; i <= len; i++) {
+          c = substr(obj, i, 1)
+          if (c == "\\") { i++; out = out substr(obj, i, 1); continue }
+          if (c == "\"") break
+          out = out c
+        }
+        return out
+      }
+      { eim = eim $0 "\n" }
+      END {
+        if (!match(eim, /"devices"[[:space:]]*:[[:space:]]*\[/)) exit
+        i = RSTART + RLENGTH; len = length(eim)
+        d = 0; str = 0; start = 0
+        for (; i <= len; i++) {
+          c = substr(eim, i, 1)
+          if (str) {
+            if (c == "\\") i++
+            else if (c == "\"") str = 0
+            continue
+          }
+          if (c == "\"") { str = 1; continue }
+          if (c == "{") { if (d == 0) start = i; d++ }
+          else if (c == "}") {
+            d--
+            if (d == 0 && start > 0) {
+              obj = substr(eim, start, i - start + 1); start = 0
+              aid = jstr(obj, "appId")
+              if (aid != "") print aid "|" jstr(obj, "label")
+            }
+          } else if (c == "]" && d == 0) break
+        }
+      }
+    ' > "$HDMI_LABELS.tmp" 2>/dev/null
+    mv "$HDMI_LABELS.tmp" "$HDMI_LABELS" 2>/dev/null || : > "$HDMI_LABELS"
+  fi
+  lbl=$(awk -v id="$1" 'index($0, id "|") == 1 { sub(/^[^|]*\|/, ""); print; exit }' "$HDMI_LABELS" 2>/dev/null)
+  if [ -z "$lbl" ]; then
+    case "$1" in
+      com.webos.app.hdmi*)
+        num=${1##*hdmi}
+        case "$num" in ''|*[!0-9]*) ;; *) lbl="HDMI $num" ;; esac ;;
+    esac
+  fi
+  [ -n "$lbl" ] || lbl="HDMI"
+  printf '%s\n' "$lbl"
+}
+
+# space-separated HDMI signal snapshot across ports, read straight from /proc (no daemon, no leak)
+hdmi_proc_sig() {
+  if [ -r /proc/lgtv-driver/hdmi_status/hdmi.p0 ]; then
+    awk '
+      function emit(   n) {
+        n = f
+        sub(/^.*\/hdmi\.p/, "", n)
+        printf "%s%s=%d", (sep ? " " : ""), n, (w > 0 ? 1 : 0)
+        sep = 1
+      }
+      FNR == 1 {
+        if (f != "") emit()
+        f = FILENAME; w = 0
+      }
+      {
+        if (match($0, /timing_active_w[^0-9-]*-?[0-9]+/)) {
+          s = substr($0, RSTART, RLENGTH)
+          sub(/^[^0-9-]*/, "", s)
+          w = s + 0
+        }
+      }
+      END { if (f != "") { emit(); printf "\n" } }
+    ' /proc/lgtv-driver/hdmi_status/hdmi.p[0-9]* 2>/dev/null
+  elif [ -r /proc/lg/hdmi20/port0/status ]; then
+    awk '
+      function emit(   n) {
+        n = f
+        sub(/^.*\/port/, "", n)
+        sub(/\/status$/, "", n)
+        printf "%sport%s=%d", (sep ? " " : ""), n, (sig > 0 ? 1 : 0)
+        sep = 1
+      }
+      FNR == 1 {
+        if (f != "") emit()
+        f = FILENAME; sig = 0
+      }
+      {
+        if (match($0, /Sig:[[:space:]]*\[?[[:space:]]*(W=)?[[:space:]]*[0-9]+/)) {
+          s = substr($0, RSTART, RLENGTH)
+          gsub(/[^0-9]/, "", s)
+          sig = s + 0
+        }
+      }
+      END { if (f != "") { emit(); printf "\n" } }
+    ' /proc/lg/hdmi20/port*/status 2>/dev/null
+  fi
+}
+
+# true if any port that was 0 in snapshot $1 is 1 in snapshot $2
+hdmi_sig_rose() {
+  [ -n "$1" ] && [ -n "$2" ] || return 1
+  for t in $2; do
+    case "$t" in
+      *=1)
+        k=${t%=1}
+        case " $1 " in *" $k=0 "*) return 0 ;; esac
+        ;;
+    esac
+  done
+  return 1
 }
 
 stop_preload
@@ -587,84 +772,46 @@ while true; do
     if [ -f "$NOSIGNAL_FLAG" ] && [ -f "$APPS/$NOSIGNAL_APP/appinfo.json" ] && [ "$pwstate" = Active ]; then
       case "$app" in
         com.webos.app.hdmi*)
-          inp_info=$(luna-send -n 1 luna://com.webos.service.eim/getAllInputStatus '{}' </dev/null 2>/dev/null)
-          vo_info=$(luna-send -n 1 luna://com.webos.service.videooutput/getStatus '{}' </dev/null 2>/dev/null)
-          sig=$(python3 - "$app" "$inp_info" "$vo_info" <<'PY' 2>/dev/null
-import json, sys
-app_id, raw_inp, raw_vo = sys.argv[1], sys.argv[2], sys.argv[3]
-connected = True
-label = ''
-try:
-    for d in json.loads(raw_inp).get('devices', []):
-        if d.get('appId') == app_id:
-            connected = bool(d.get('connected'))
-            label = d.get('label') or ''
-            break
-except Exception:
-    pass
-has_video = False
-try:
-    for v in json.loads(raw_vo).get('video', []):
-        if v.get('appId') != app_id:
-            continue
-        si = v.get('sourceInput') or {}
-        vi = v.get('videoInfo') or {}
-        if int(v.get('width') or si.get('width') or vi.get('width') or 0) > 0:
-            has_video = True
-            break
-except Exception:
-    has_video = connected
-active = connected and has_video
-print(('1' if active else '0') + '|' + ('1' if connected else '0') + '|' + label)
-PY
-)
-          active=${sig%%|*}
-          rest=${sig#*|}
-          raw_conn=${rest%%|*}
-          lbl=${rest#*|}
-          if [ "$active" = 0 ]; then
-            nosig_ticks=$((nosig_ticks + 1))
-            if [ "$nosig_ticks" -eq 3 ]; then
-              nosig_hdmi=$app
-              nosig_last_conn=$raw_conn
-              nosig_ticks=0
-              lbl_safe=$(printf '%s' "$lbl" | tr -cd 'A-Za-z0-9 ._+-')
-              luna-send -n 1 luna://com.webos.applicationManager/launch "{\"id\":\"$NOSIGNAL_APP\",\"params\":{\"nosignal\":true,\"input\":\"$lbl_safe\",\"hdmi\":\"$app\"}}" </dev/null >/dev/null 2>&1
-              echo "$(date +%T) aerial: no HDMI signal on $app ($lbl_safe)" >> /tmp/homehook.log
-            fi
-          else
-            nosig_ticks=0
+          if [ $((ticks % 2)) -eq 0 ]; then
+            vo_info=$(luna-send -n 1 luna://com.webos.service.videooutput/getStatus '{}' </dev/null 2>/dev/null)
+            case "$vo_info" in
+              *'"video"'*)
+                if vo_has_video "$app" "$vo_info"; then
+                  nosig_ticks=0
+                else
+                  nosig_ticks=$((nosig_ticks + 1))
+                  if [ "$nosig_ticks" -eq 2 ]; then
+                    nosig_hdmi=$app
+                    nosig_proc_snap=$(hdmi_proc_sig)
+                    lbl=$(hdmi_label "$app")
+                    lbl_safe=$(printf '%s' "$lbl" | tr -cd 'A-Za-z0-9 ._+-')
+                    luna-send -n 1 luna://com.webos.applicationManager/launch "{\"id\":\"$NOSIGNAL_APP\",\"params\":{\"nosignal\":true,\"input\":\"$lbl_safe\",\"hdmi\":\"$app\"}}" </dev/null >/dev/null 2>&1
+                    echo "$(date +%T) aerial: no HDMI signal on $app ($lbl_safe)" >> /tmp/homehook.log
+                    nosig_ticks=0
+                  fi
+                fi
+                ;;
+            esac
           fi
           ;;
         "$NOSIGNAL_APP")
           nosig_ticks=0
-          # If the HDMI input transitions from disconnected (0) to connected (1), return to it automatically
-          if [ -n "$nosig_hdmi" ]; then
-            inp_info=$(luna-send -n 1 luna://com.webos.service.eim/getAllInputStatus '{}' </dev/null 2>/dev/null)
-            now_conn=$(python3 - "$nosig_hdmi" "$inp_info" <<'PY' 2>/dev/null
-import json, sys
-app_id, raw = sys.argv[1], sys.argv[2]
-try:
-    for d in json.loads(raw).get('devices', []):
-        if d.get('appId') == app_id:
-            print('1' if d.get('connected') else '0')
-            break
-except Exception:
-    pass
-PY
-)
-            if [ "$nosig_last_conn" = 0 ] && [ "$now_conn" = 1 ]; then
+          if [ $((ticks % 2)) -eq 0 ] && [ -n "$nosig_hdmi" ] && [ -n "$nosig_proc_snap" ]; then
+            cur_snap=$(hdmi_proc_sig)
+            if hdmi_sig_rose "$nosig_proc_snap" "$cur_snap"; then
               luna-send -n 1 luna://com.webos.applicationManager/launch "{\"id\":\"$nosig_hdmi\"}" </dev/null >/dev/null 2>&1
-              echo "$(date +%T) aerial: HDMI signal connected on $nosig_hdmi, returning" >> /tmp/homehook.log
+              echo "$(date +%T) aerial: HDMI signal active on $nosig_hdmi, returning" >> /tmp/homehook.log
               nosig_hdmi=""
+              nosig_proc_snap=""
+            else
+              [ -n "$cur_snap" ] && nosig_proc_snap=$cur_snap
             fi
-            [ -n "$now_conn" ] && nosig_last_conn=$now_conn
           fi
           ;;
         *)
           nosig_ticks=0
           nosig_hdmi=""
-          nosig_last_conn=""
+          nosig_proc_snap=""
           ;;
       esac
     else

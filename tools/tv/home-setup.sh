@@ -569,6 +569,8 @@ power_off () {
 }
 
 do_guard () {
+  # old Stadia watcher script from Lumen Native 3.3.0 and earlier
+  rm -f "$HH/stadia.sh"
   # once per boot (/tmp is empty after a restart): note what bootd read, so Settings can say when a restart is still needed
   if [ ! -f "$LOADED" ]; then if ours; then override_app > "$LOADED"; else echo off > "$LOADED"; fi; fi
   # an empty copy (a power cut right after writing) is never valid

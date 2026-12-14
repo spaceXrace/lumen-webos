@@ -2,10 +2,12 @@ use std::fmt::Arguments;
 use std::fs;
 use std::io::{IsTerminal, Write};
 use std::os::unix::fs::PermissionsExt;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 static LOG_PATH: OnceLock<String> = OnceLock::new();
+static NOTE_COUNT: AtomicU32 = AtomicU32::new(0);
 const LOG_MAX_BYTES: u64 = 256 * 1024;
 
 pub fn init() {
@@ -56,6 +58,11 @@ pub fn utc_stamp(seconds: u64) -> String {
 pub fn note(line: Arguments) {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
     if let Some(path) = LOG_PATH.get() {
+        if NOTE_COUNT.fetch_add(1, Ordering::Relaxed) & 127 == 0
+            && fs::metadata(path).is_ok_and(|m| m.len() > LOG_MAX_BYTES)
+        {
+            let _ = fs::rename(path, format!("{path}.old"));
+        }
         if let Ok(mut f) = fs::OpenOptions::new().append(true).create(true).open(path) {
             let _ = writeln!(f, "{} {}", utc_stamp(now), line);
         }

@@ -1,27 +1,42 @@
 #include <curl/curl.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 enum { TIMEOUT_S = 20, MAX_BODY = 32 * 1024 * 1024 };
-typedef struct { unsigned char *data; size_t len; } Body;
+typedef struct { unsigned char *data; size_t len; size_t cap; } Body;
+
+static pthread_once_t curl_once = PTHREAD_ONCE_INIT;
+static void init_curl(void) { curl_global_init(CURL_GLOBAL_DEFAULT); }
 
 static size_t collect(void *data, size_t size, size_t n, void *user) {
     Body *b = user;
     size_t add = size * n;
-    if (b->len + add > MAX_BODY) return 0;
-    unsigned char *grown = realloc(b->data, b->len + add);
-    if (!grown) return 0;
-    memcpy(grown + b->len, data, add);
-    b->data = grown;
-    b->len += add;
+    if (add > MAX_BODY - b->len) return 0;
+    size_t need = b->len + add;
+    size_t want = need + 1;
+    if (want > b->cap) {
+        size_t cap = b->cap ? b->cap : 4096;
+        while (cap < want) {
+            if (cap >= MAX_BODY) { cap = MAX_BODY + 1; break; }
+            cap *= 2;
+            if (cap > MAX_BODY + 1) { cap = MAX_BODY + 1; break; }
+        }
+        unsigned char *grown = realloc(b->data, cap);
+        if (!grown) return 0;
+        b->data = grown;
+        b->cap = cap;
+    }
+    memcpy(b->data + b->len, data, add);
+    b->len = need;
+    b->data[b->len] = '\0';
     return add;
 }
 
 long lumen_http_request(const char *url, const char *key, const char *post_json, unsigned char **data, size_t *len) {
-    static int ready;
-    if (!ready) { curl_global_init(CURL_GLOBAL_DEFAULT); ready = 1; }
-    Body body = {NULL, 0};
+    pthread_once(&curl_once, init_curl);
+    Body body = {NULL, 0, 0};
     CURL *c = curl_easy_init();
     if (!c) return -1;
     struct curl_slist *headers = NULL;

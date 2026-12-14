@@ -619,6 +619,15 @@ impl Home {
         self.blur_wallpaper(d);
     }
 
+    fn free_blurs(&mut self, d: &mut Draw) {
+        if self.veil.tex != self.glass.tex {
+            d.gfx.free(&mut self.veil);
+        } else {
+            self.veil = Tex::default();
+        }
+        d.gfx.free(&mut self.glass);
+    }
+
     fn blur_wallpaper(&mut self, d: &mut Draw) {
         if self.sharp.tex == 0 {
             return;
@@ -628,8 +637,7 @@ impl Home {
         d.gfx.stretched_over(&half);
         d.copy_whole(self.sharp, 1.0, 1.0, 0.0, 0.0);
         let strengths = Self::blur_strengths(d);
-        d.gfx.free(&mut self.glass);
-        d.gfx.free(&mut self.veil);
+        self.free_blurs(d);
         self.glass = d.blurred(half, strengths[0], strengths[1], strengths[4] as f32 / 1000.0, 1.0);
         self.veil = d.blurred(half, strengths[2], strengths[3], 1.0, 1.0 - VEIL_TINT);
         d.gfx.free(&mut half);
@@ -1361,6 +1369,7 @@ impl Home {
 
     pub fn open_as_dock(&mut self, d: &mut Draw, tint: Tex, app: Option<&str>, now: u32) {
         self.dock = true;
+        self.free_blurs(d);
         self.glass = tint;
         self.veil = tint;
         d.glass_backdrop = tint;
