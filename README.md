@@ -6,11 +6,12 @@ This repository is a personal fork of [samrenfrew/lumen-webos](https://github.co
 
 ### What this fork adds
 
-- **Remote pointer support.** Use the LG Magic Remote pointer and scroll wheel across the custom UI (Home, Dock, folders, hold menus, Control Center / Quick Settings, Settings, and Guide), including direct backlight scrubbing and scroll-to-select menus.
-- **Improved Quick Settings / Control Center Sound menu.** Replaces the old sound mode picker with an audio output switcher (TV speakers, external outputs, and paired Bluetooth speakers or headphones).
-- **Settings > Control Center.** Choose which audio outputs and optional TV sound modes appear in Control Center and Quick Settings.
+- **Remote pointer support.** Use the LG Magic Remote pointer and scroll wheel across the custom UI (Home, Dock, folders, hold menus, Control Center / Quick Settings, Settings, and Guide), including smooth viewport scrolling in Settings, direct backlight scrubbing, and scroll-to-select menus.
+- **Aerial Screensaver & No HDMI Signal.** Replaces the old photo screensaver and LG's "No Input Signal" screen with 40 curated Apple tvOS 4K Aerial flyovers, mounted natively over LG's screensaver (`com.webos.app.screensaver` and `com.webos.app.videoads`). Includes a crisp, opaque Roboto clock (bold time + date), gentle OLED drift, configurable quality (4K/1080p SDR/HDR), backlight dimming, a `HDMI X · No signal` badge for idle HDMI inputs, and a **Preview screensaver** button in Settings > Screensaver.
+- **Improved Quick Settings / Control Center.** Replaces the old sound mode picker with an audio output switcher (TV speakers, external outputs, and paired Bluetooth speakers or headphones), configurable in Settings > Control Center, with a smooth shadow fade-in on open/close.
+- **Settings > Remote & Power (Unfuck Mute, Input Hook NoMute & App buttons).** Replaces `Home and Power` with `Remote & Power`. Includes **Unfuck Mute** (smooth hold Volume Down without muting on 2025+ LG Magic Remotes + Mute toggle on the AI button), a one-click **Input Hook NoMute** installer (`frankthecrank/lginputhook-nomute`, migrating existing keybinds automatically), and an **App buttons** menu to remap or disable dedicated remote buttons (Netflix, Prime Video, Disney+, Rakuten TV, LG Channels, Alexa).
 - **Bluetooth reconnect banner suppression.** Option in Settings > System to suppress LG's reconnect prompt for Bluetooth audio devices.
-- **Settings > Remote & Power (Unfuck Mute & App buttons).** Replaces `Home and Power` with `Remote & Power`. Includes **Unfuck Mute** to remove hold Volume Down to mute on 2025+ LG Magic Remotes and map Mute to the AI button instead, plus an **App buttons** menu to remap dedicated remote buttons (Netflix, Prime Video, Disney+, Rakuten TV, LG Channels, Alexa) to any HDMI input or installed app, or disable them via LG Input Hook.
+- **Auto-updating TV scripts & quieter notifications.** Installed TV scripts automatically update in the background on launch after upgrading Lumen, restart much faster, and avoid noisy toast spam on routine setting toggles.
 
 ## Why it moved to native
 

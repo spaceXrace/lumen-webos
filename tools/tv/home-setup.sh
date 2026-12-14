@@ -415,7 +415,7 @@ clock24 = True if cf == '24h' else (False if cf == '12h' else (hh != '12'))
 out = {
     'quality': c.get('aerialQuality', '4k_sdr'),
     'clock': c.get('aerialClock', 'time_date'),
-    'opacity': c.get('aerialOpacity', 'dim'),
+    'opacity': c.get('aerialOpacity', 'normal'),
     'clock24': clock24,
     'locale': loc or '',
 }
@@ -436,19 +436,8 @@ aerial_stage_dir () {
   cp -f "$HH/aerial.html" "$dir/aerial.html" || return 1
   cp -f "$HH/aerial-videos.json" "$dir/aerial-videos.json" || return 1
   chmod 644 "$dir/aerial.html" "$dir/aerial-videos.json"
-  # Copy bold/semibold fonts if available (SF Pro or Inter from Lumen Native)
-  lt=$(target 2>/dev/null)
-  for f in "$HH/fonts/sf-bold.ttf" "$HH/fonts/SF-Pro-Display-Bold.ttf" "$APPS/$lt/assets/sf-bold.ttf"; do
-    [ -f "$f" ] && cp -f "$f" "$dir/fonts/sf-bold.ttf" && chmod 644 "$dir/fonts/sf-bold.ttf" && break
-  done
-  for f in "$HH/fonts/sf-semibold.ttf" "$HH/fonts/SF-Pro-Display-Semibold.ttf" "$APPS/$lt/assets/sf-semibold.ttf"; do
-    [ -f "$f" ] && cp -f "$f" "$dir/fonts/sf-semi.ttf" && chmod 644 "$dir/fonts/sf-semi.ttf" && break
-  done
-  for f in "$APPS/$lt/assets/inter-700.ttf" "$APPS/$lt/assets/Inter-Bold.ttf" "$APPS/$lt/assets/font-bold.ttf"; do
-    [ -f "$f" ] && cp -f "$f" "$dir/fonts/inter-bold.ttf" && chmod 644 "$dir/fonts/inter-bold.ttf" && break
-  done
-  for f in "$APPS/$lt/assets/inter-600.ttf" "$APPS/$lt/assets/Inter-SemiBold.ttf" "$APPS/$lt/assets/font-600.ttf"; do
-    [ -f "$f" ] && cp -f "$f" "$dir/fonts/inter-semi.ttf" && chmod 644 "$dir/fonts/inter-semi.ttf" && break
+  for f in Roboto-Bold.ttf Roboto-Medium.ttf; do
+    [ -f "$HH/$f" ] && cp -f "$HH/$f" "$dir/fonts/$f" && chmod 644 "$dir/fonts/$f"
   done
   cat > "$dir/appinfo.json" <<EOF
 {
@@ -513,8 +502,16 @@ aerial_nosignal () {
 }
 
 aerial_sync_config () {
-  [ -d "$AERIAL_COPY" ] && aerial_config "$AERIAL_COPY"
-  [ -d "$AERIAL_VIDEOCOPY" ] && aerial_config "$AERIAL_VIDEOCOPY"
+  for d in "$AERIAL_COPY" "$AERIAL_VIDEOCOPY"; do
+    [ -d "$d" ] || continue
+    [ -f "$HH/aerial.html" ] && cp -f "$HH/aerial.html" "$d/aerial.html" && chmod 644 "$d/aerial.html"
+    [ -f "$HH/aerial-videos.json" ] && cp -f "$HH/aerial-videos.json" "$d/aerial-videos.json" && chmod 644 "$d/aerial-videos.json"
+    mkdir -p "$d/fonts"
+    for f in Roboto-Bold.ttf Roboto-Medium.ttf; do
+      [ -f "$HH/$f" ] && cp -f "$HH/$f" "$d/fonts/$f" && chmod 644 "$d/fonts/$f"
+    done
+    aerial_config "$d"
+  done
 }
 
 aerial_test () {

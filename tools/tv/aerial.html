@@ -5,17 +5,15 @@
 <title>Lumen Aerial</title>
 <style>
   @font-face {
-    font-family: "LumenBold";
-    src: url("fonts/sf-bold.ttf") format("truetype"),
-         url("fonts/inter-bold.ttf") format("truetype");
+    font-family: "RobotoBold";
+    src: url("fonts/Roboto-Bold.ttf") format("truetype");
     font-weight: 700;
     font-style: normal;
   }
   @font-face {
-    font-family: "LumenSemi";
-    src: url("fonts/sf-semi.ttf") format("truetype"),
-         url("fonts/inter-semi.ttf") format("truetype");
-    font-weight: 600;
+    font-family: "RobotoMedium";
+    src: url("fonts/Roboto-Medium.ttf") format("truetype");
+    font-weight: 500;
     font-style: normal;
   }
   html, body {
@@ -28,7 +26,7 @@
     cursor: none;
     user-select: none;
     -webkit-user-select: none;
-    font-family: "LumenBold", "LumenSemi", -apple-system, "SF Pro Display", "Inter", "Helvetica Neue", sans-serif;
+    font-family: "RobotoMedium", "Roboto", -apple-system, sans-serif;
   }
   /* 1px short of fullscreen so webOS does not dismiss the screensaver on fullscreen video */
   #video {
@@ -72,7 +70,7 @@
     transition: opacity 1.8s ease, transform 4s ease-in-out;
     will-change: opacity, transform;
   }
-  #hud.on { opacity: var(--hud-opacity, 0.45); }
+  #hud.on { opacity: var(--hud-opacity, 1); }
 
   #nosignal-badge {
     display: none;
@@ -81,13 +79,13 @@
     margin-bottom: 22px;
     padding: 11px 22px;
     border-radius: 999px;
-    background: rgba(14, 16, 22, 0.56);
-    border: 1px solid rgba(255, 255, 255, 0.18);
-    font-family: "LumenSemi", "LumenBold", -apple-system, sans-serif;
+    background: rgba(14, 16, 22, 0.72);
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    font-family: "RobotoMedium", "Roboto", -apple-system, sans-serif;
     font-size: 24px;
-    font-weight: 600;
+    font-weight: 500;
     letter-spacing: -0.01em;
-    color: rgba(255, 255, 255, 0.92);
+    color: #ffffff;
     width: fit-content;
     text-shadow: 0 2px 12px rgba(0, 0, 0, 0.5);
   }
@@ -96,7 +94,7 @@
     width: 10px;
     height: 10px;
     border-radius: 50%;
-    background: rgba(255, 166, 77, 0.9);
+    background: #ffa64d;
     box-shadow: 0 0 10px rgba(255, 166, 77, 0.65);
     flex-shrink: 0;
   }
@@ -108,29 +106,30 @@
     line-height: 0.96;
   }
   #time {
-    font-family: "LumenBold", -apple-system, sans-serif;
+    font-family: "RobotoBold", "Roboto", -apple-system, sans-serif;
     font-size: 116px;
     font-weight: 700;
-    letter-spacing: -0.03em;
+    letter-spacing: -0.025em;
     font-variant-numeric: tabular-nums;
-    text-shadow: 0 4px 28px rgba(0, 0, 0, 0.55);
+    color: #ffffff;
+    text-shadow: 0 4px 28px rgba(0, 0, 0, 0.6);
   }
   #period {
-    font-family: "LumenSemi", "LumenBold", -apple-system, sans-serif;
+    font-family: "RobotoMedium", "Roboto", -apple-system, sans-serif;
     font-size: 34px;
-    font-weight: 600;
+    font-weight: 500;
     letter-spacing: -0.01em;
-    opacity: 0.88;
-    text-shadow: 0 2px 18px rgba(0, 0, 0, 0.55);
+    color: #ffffff;
+    text-shadow: 0 2px 18px rgba(0, 0, 0, 0.6);
   }
   #date {
     margin-top: 12px;
-    font-family: "LumenSemi", "LumenBold", -apple-system, sans-serif;
+    font-family: "RobotoMedium", "Roboto", -apple-system, sans-serif;
     font-size: 30px;
-    font-weight: 600;
+    font-weight: 500;
     letter-spacing: -0.01em;
-    opacity: 0.9;
-    text-shadow: 0 2px 18px rgba(0, 0, 0, 0.55);
+    color: #ffffff;
+    text-shadow: 0 2px 18px rgba(0, 0, 0, 0.6);
   }
   body.clock-only #scrim { display: none; }
   body.clock-only #video { display: none; }
@@ -161,7 +160,7 @@
   var cfg = {
     quality: "4k_sdr",
     clock: "time_date",
-    opacity: "dim",
+    opacity: "normal",
     clock24: "auto",
     locale: ""
   };
@@ -249,7 +248,7 @@
     noSignalMode = on;
     if (on) {
       var label = (params.input && String(params.input).trim()) ? String(params.input).trim() : "";
-      noSigText.textContent = label ? (label + " · No HDMI signal") : "No HDMI signal";
+      noSigText.textContent = label ? (label + " · No signal") : "No signal";
       noSigBadge.classList.add("show");
     } else {
       noSigBadge.classList.remove("show");
@@ -257,9 +256,9 @@
   }
 
   function applyOpacity() {
-    var op = 0.45;
-    if (cfg.opacity === "subtle") op = 0.30;
-    else if (cfg.opacity === "normal") op = 0.72;
+    var op = 1;
+    if (cfg.opacity === "subtle") op = 0.50;
+    else if (cfg.opacity === "dim") op = 0.72;
     document.documentElement.style.setProperty("--hud-opacity", String(op));
   }
 

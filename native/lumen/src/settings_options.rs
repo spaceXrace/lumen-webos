@@ -281,7 +281,7 @@ pub fn options(config: &Value, facts: &Facts) -> Vec<Opt> {
         r.named("ambient-brightness", Group::Screensaver, "Brightness", "Turns the TV's backlight down while the Aerial screensaver shows, and back up when you press a key.", &["Very dim", "Dim", "As TV is set"], &["low", "dim", "tv"], "ambientBrightness", "dim");
         r.named("aerial-clock", Group::Screensaver, "Clock & date", "What to show in the bottom-left corner over the Aerial flyover.", &["Time & date", "Time only", "Off"], &["time_date", "time", "off"], "aerialClock", "time_date");
         if text(c, "aerialClock", "time_date") != "off" {
-            r.named("aerial-opacity", Group::Screensaver, "Clock brightness", "How bright the bold clock and date appear over the flyover.", &["Subtle", "Dim", "Normal"], &["subtle", "dim", "normal"], "aerialOpacity", "dim");
+            r.named("aerial-opacity", Group::Screensaver, "Clock brightness", "How bright the Roboto clock and date appear over the flyover.", &["Normal", "Dim", "Subtle"], &["normal", "dim", "subtle"], "aerialOpacity", "normal");
         }
         r.action("aerial-test", Group::Screensaver, "Preview screensaver", "Launches the Aerial screensaver right now so you can see how it looks. Press any key to close.".into(), if facts.busy == "aerial-test" { "Opening…".into() } else { "Preview".into() });
     }
