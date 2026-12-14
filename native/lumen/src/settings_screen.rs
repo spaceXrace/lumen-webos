@@ -381,11 +381,8 @@ fn padded_glyph(icon: &Decoded, size: usize, share: f32, brighten: f32) -> Decod
 }
 
 fn clip(d: &Draw, x: f32, y: f32, w: f32, h: f32) {
-    let (sx, sy) = (d.gfx.screen_w as f32 / DESIGN_W, d.gfx.screen_h as f32 / DESIGN_H);
-    unsafe {
-        glEnable(GL_SCISSOR_TEST);
-        glScissor((x * sx) as i32, ((DESIGN_H - y - h) * sy) as i32, (w * sx).ceil() as i32, (h * sy).ceil() as i32);
-    }
+    unsafe { glEnable(GL_SCISSOR_TEST) }
+    d.gfx.scissor(x, y, w, h);
 }
 
 fn unclip() {
@@ -1481,6 +1478,20 @@ impl SettingsScreen {
         Outcome::Stay
     }
 
+    pub fn skip_enter(&mut self) {
+        self.enter = Anim::still(1.0);
+    }
+
+    pub fn bands(&mut self) -> Vec<[f32; 4]> {
+        if self.list_page().is_none() || self.scroll.to_value() != 0.0 {
+            return vec![[0.0, 0.0, DESIGN_W, DESIGN_H]];
+        }
+        let left = ROW_X - 25.0;
+        let mut bands = vec![[0.0, 0.0, DESIGN_W, VIEW_TOP], [0.0, VIEW_TOP, left, DESIGN_H - VIEW_TOP]];
+        bands.extend(crate::curtain::strips(left, DESIGN_W - left, VIEW_TOP, VIEW_TOP + TRACK_TOP - (ROW_STEP - ROW_H) / 2.0 + ROW_STEP, ROW_STEP));
+        bands
+    }
+
     pub fn moving(&self, now: u32) -> bool {
         let anims = [&self.enter, &self.scroll, &self.grid_scroll, &self.pill_x, &self.pill_w, &self.pill_alpha, &self.button_lift];
         anims.iter().any(|a| a.busy(now)) || self.lifts.iter().any(|l| l.anim.busy(now)) || (self.page() == Page::Wallpaper && self.wp_shown != self.wp_cat)
@@ -1641,11 +1652,8 @@ impl SettingsScreen {
         unsafe {
             glDisable(GL_BLEND);
         }
-        d.copy_whole(d.veil_backdrop, 1.0, 1.0, 0.0, 0.0);
-        unsafe {
-            glEnable(GL_BLEND);
-            glBlendFuncSeparate(GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
-        }
+        d.veil();
+        d.blend_over(GL_ZERO, GL_ONE);
         let t = self.enter.at(now);
         let (dx, alpha) = (36.0 * (1.0 - t), t);
         match self.page() {

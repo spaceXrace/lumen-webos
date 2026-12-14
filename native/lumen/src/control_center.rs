@@ -1,8 +1,9 @@
-use crate::anim::{Anim, EASE_GROW, EASE_IN, EASE_OUT};
-use crate::draw::{decoded, Draw, Glass, Style};
+use crate::anim::Spring;
+use crate::draw::{decoded, Draw, Glass, Shape, Style};
 use crate::gfx::{Tex, DESIGN_H, DESIGN_W};
 use crate::home::{pill_left, Key};
 use crate::inputs::{self, Input};
+use crate::liquid::Bead;
 use crate::look::Look;
 use crate::root::PICTURE_MODES;
 use crate::settings::Settings;
@@ -112,26 +113,15 @@ const OPT_H: f32 = 72.0;
 const OPT_GAP: f32 = 12.0;
 const SECTION_H: f32 = 30.0;
 const SECTION_GAP: f32 = 24.0;
-const PILL_PAD: f32 = 18.0;
 const FOCUS_LIFT: f32 = 1.1;
 const PRESS_LIFT: f32 = 1.03;
 const BUTTON: f32 = 58.0;
-const BUTTON_TOP: f32 = 64.0;
 const CONTROLS_BUTTON: usize = 0;
 const INPUTS_BUTTON: usize = 2;
-const CONTROLS_GROW_MS: f32 = 460.0;
-const INPUTS_GROW_MS: f32 = 260.0;
-const GROW_FROM: f32 = 0.6;
 const DOUBLE_DOWN_MS: u32 = 1000;
 const BACKLIGHT_STEP: i32 = 5;
 const BACKLIGHT_DELAY_MS: u64 = 300;
-const OPEN_MS: f32 = 330.0;
-const CLOSE_MS: f32 = 300.0;
-const LONG_LIST: usize = 4;
-const LONG_STRETCH: f32 = 0.85;
-const GRID_SHRINK: f32 = 0.15;
-const SHAPE_BY: f32 = 0.35;
-const GROW: [f32; 11] = [0.0, 0.12, 0.35, 0.6, 0.8, 0.9, 0.94, 0.97, 0.985, 0.995, 1.0];
+const MAX_ROWS: usize = 10;
 const FILL_STOPS: [(f32, f32); 3] = [(0.0, 0.36), (0.45, 0.16), (1.0, 0.26)];
 const FILL_UNFOCUSED: f32 = 0.6;
 const FILL_RIM_LIGHT: f32 = 0.6;
@@ -325,20 +315,6 @@ fn clock_label(format: &str) -> &'static str {
     }
 }
 
-fn ramp(t: f32, a: f32, b: f32) -> f32 {
-    ((t - a) / (b - a)).clamp(0.0, 1.0)
-}
-
-fn ease_out(t: f32) -> f32 {
-    1.0 - (1.0 - t).powi(3)
-}
-
-fn track(points: &[f32], t: f32) -> f32 {
-    let at = t.clamp(0.0, 1.0) * (points.len() - 1) as f32;
-    let i = (at.floor() as usize).min(points.len() - 2);
-    points[i] + (points[i + 1] - points[i]) * (at - i as f32)
-}
-
 struct ItemPlacement {
     header: Option<(&'static str, f32)>,
     cy: f32,
@@ -362,72 +338,6 @@ fn layout_items(items: &[MenuItem]) -> (Vec<ItemPlacement>, f32) {
     (out, y)
 }
 
-#[derive(Clone, Copy, Debug)]
-struct End {
-    tx: f32,
-    ty: f32,
-    sx: f32,
-    sy: f32,
-    r: f32,
-}
-
-#[derive(Clone, Copy, Debug)]
-struct Geo {
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-    fw: f32,
-    fh: f32,
-    tile: End,
-    list: End,
-}
-
-fn geometry(grid: Grid, cell: Cell, fh: f32) -> Geo {
-    let (x, y, w, h) = cell_box(grid, cell);
-    let s = FOCUS_LIFT;
-    Geo {
-        x,
-        y,
-        w,
-        h,
-        fw: CONTROLS_W,
-        fh,
-        tile: End { tx: (1.0 - s) * w / 2.0, ty: (1.0 - s) * h / 2.0, sx: s, sy: s, r: h / 2.0 * s },
-        list: End { tx: -x - PILL_PAD, ty: -y - PILL_PAD, sx: (CONTROLS_W + 2.0 * PILL_PAD) / w, sy: (fh + 2.0 * PILL_PAD) / h, r: OPT_H / 2.0 },
-    }
-}
-
-fn opening(g: &Geo, t: f32) -> End {
-    let k = track(&GROW, t);
-    let (l0, t0, w0, h0) = (g.x + g.tile.tx, g.y + g.tile.ty, g.w * g.tile.sx, g.h * g.tile.sy);
-    let (l1, t1, w1, h1) = (g.x + g.list.tx, g.y + g.list.ty, g.w * g.list.sx, g.h * g.list.sy);
-    let h = h0 + (h1 - h0) * k;
-    let shape = w0 / h0 + (w1 / h1 - w0 / h0) * ease_out(ramp(t, 0.0, SHAPE_BY));
-    let w = (h * shape).min(w0.max(w1)).max(w0.min(w1));
-    let px = if w1 == w0 { k } else { (w - w0) / (w1 - w0) };
-    let left = l0 + (l1 - l0) * px;
-    let top = t0 + (t1 - t0) * k;
-    End { tx: left - g.x, ty: top - g.y, sx: w / g.w, sy: h / g.h, r: g.tile.r + (g.list.r - g.tile.r) * k }
-}
-
-#[derive(Clone, Copy)]
-struct Scale {
-    ox: f32,
-    oy: f32,
-    s: f32,
-}
-
-impl Scale {
-    fn none() -> Scale {
-        Scale { ox: 0.0, oy: 0.0, s: 1.0 }
-    }
-
-    fn at(&self, x: f32, y: f32) -> (f32, f32) {
-        (self.ox + (x - self.ox) * self.s, self.oy + (y - self.oy) * self.s)
-    }
-}
-
 enum Mark {
     Glyph(&'static str, i32),
     Picture(Tex),
@@ -445,14 +355,33 @@ struct Row<'a> {
 struct Menu {
     cell: Cell,
     index: usize,
-    lifts: Vec<Anim>,
+    chosen: usize,
+    beads: Vec<Bead>,
+    arrive: Vec<Spring>,
+    tile: [Spring; 4],
+    home: [f32; 4],
+    ink: Spring,
+    tile_ink: Spring,
+    recede: Vec<Spring>,
+    ends_at: Option<u32>,
 }
 
 #[derive(Clone, Copy)]
-struct Morph {
-    open: bool,
-    start: u32,
-    ms: f32,
+struct Place {
+    ox: f32,
+    oy: f32,
+    sx: f32,
+    sy: f32,
+}
+
+impl Place {
+    fn at(&self, x: f32, y: f32) -> (f32, f32) {
+        (self.ox + (x - self.ox) * self.sx, self.oy + (y - self.oy) * self.sy)
+    }
+
+    fn ink(&self) -> f32 {
+        (self.sx * self.sy).sqrt()
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -475,13 +404,18 @@ pub struct ControlCenter {
     row: usize,
     x: usize,
     menu: Option<Menu>,
-    morph: Option<Morph>,
-    lifts: Vec<Anim>,
-    grow: Anim,
+    beads: Vec<Bead>,
+    origin: (f32, f32),
+    open_x: Spring,
+    open_y: Spring,
+    shown: Spring,
+    ink: Spring,
+    rows_in: Vec<Spring>,
+    look: Look,
     bottom_down: Option<u32>,
     inputs: Arc<Mutex<Option<Vec<Input>>>>,
     input_index: usize,
-    input_lifts: Vec<Anim>,
+    input_beads: Vec<Bead>,
     drawn_at_rest: bool,
     closing: bool,
 }
@@ -493,8 +427,10 @@ impl Drop for ControlCenter {
 }
 
 impl ControlCenter {
-    pub fn new(kind: Kind, clock_format: &str, sound: SoundConfig, now: u32) -> ControlCenter {
-        let panel = ControlCenter::fresh(kind, clock_format, sound, now);
+    pub fn new(kind: Kind, clock_format: &str, sound: SoundConfig, look: &Look, wait: f32, origin_x: f32, now: u32) -> ControlCenter {
+        let mut panel = ControlCenter::fresh(kind, clock_format, sound, look);
+        panel.origin = (origin_x, crate::home::CC_LANDING_Y);
+        panel.pour(wait, now);
         match &panel.kind {
             Kind::Controls => tvcontrols::read_all(),
             Kind::Inputs(ids) => {
@@ -513,17 +449,15 @@ impl ControlCenter {
         panel
     }
 
-    fn fresh(kind: Kind, clock_format: &str, sound: SoundConfig, now: u32) -> ControlCenter {
+    fn fresh(kind: Kind, clock_format: &str, sound: SoundConfig, look: &Look) -> ControlCenter {
         let cells = GRID.iter().map(|r| r.len()).sum::<usize>().max(QUICK_GRID.iter().map(|r| r.len()).sum());
-        let mut lifts = vec![Anim::still(0.0); cells];
-        lifts[0] = Anim::still(1.0);
+        let mut beads = vec![Bead::still(0.0); cells];
+        beads[0] = Bead::still(1.0);
         let shown = match &kind {
             Kind::Inputs(ids) => inputs::last_read().map(|all| inputs::chosen(&all, ids)),
             Kind::Controls => None,
         };
-        let mut grow = Anim::still(0.0);
-        let grow_ms = if kind == Kind::Controls { CONTROLS_GROW_MS } else { INPUTS_GROW_MS };
-        grow.go(1.0, grow_ms, &EASE_GROW, now);
+        let button = if kind == Kind::Controls { CONTROLS_BUTTON } else { INPUTS_BUTTON };
         ControlCenter {
             kind,
             grid: GRID,
@@ -537,22 +471,28 @@ impl ControlCenter {
             row: 0,
             x: 0,
             menu: None,
-            morph: None,
-            lifts,
-            grow,
+            beads,
+            origin: (pill_left(button) + BUTTON / 2.0, crate::home::CC_LANDING_Y),
+            open_x: Spring::still(1.0),
+            open_y: Spring::still(1.0),
+            shown: Spring::still(1.0),
+            ink: Spring::still(1.0),
+            rows_in: vec![Spring::still(1.0); MAX_ROWS],
+            look: look.clone(),
             bottom_down: None,
             inputs: Arc::new(Mutex::new(shown)),
             input_index: 0,
-            input_lifts: Vec::new(),
+            input_beads: Vec::new(),
             drawn_at_rest: false,
             closing: false,
         }
     }
 
-    pub fn quick(sound: SoundConfig, now: u32) -> ControlCenter {
-        let mut panel = ControlCenter::new(Kind::Controls, "auto", sound, now);
+    pub fn quick(sound: SoundConfig, look: &Look, now: u32) -> ControlCenter {
+        let mut panel = ControlCenter::new(Kind::Controls, "auto", sound, look, 0.0, DESIGN_W - QUICK_RIGHT_EDGE - BUTTON / 2.0, now);
         panel.grid = QUICK_GRID;
         panel.corner = (QUICK_RIGHT_EDGE, QUICK_TOP);
+        panel.origin = (DESIGN_W - QUICK_RIGHT_EDGE - BUTTON / 2.0, QUICK_TOP);
         panel
     }
 
@@ -661,61 +601,95 @@ impl ControlCenter {
         }
     }
 
-    pub fn key(&mut self, d: &Draw, key: Key, now: u32) -> Outcome {
-        self.react(key, now, d.look.focus_ms)
+    fn pour(&mut self, wait: f32, now: u32) {
+        let l = &self.look;
+        for s in [&mut self.open_x, &mut self.open_y, &mut self.shown, &mut self.ink] {
+            s.set(0.0);
+        }
+        self.open_x.to_after(wait, 1.0, l.cc_open_ms, l.cc_open_bounce, now);
+        self.open_y.to_after(wait + l.cc_squash_ms, 1.0, l.cc_open_ms, l.cc_open_bounce, now);
+        self.shown.to_after(wait, 1.0, 140.0, 0.0, now);
+        self.ink.to_after(wait + l.cc_ink_wait_ms, 1.0, 220.0, 0.0, now);
+        for (r, s) in self.rows_in.iter_mut().enumerate() {
+            s.set(0.0);
+            s.to_after(wait + r as f32 * l.cc_row_stagger_ms, 1.0, l.cc_open_ms, l.cc_open_bounce, now);
+        }
     }
 
-    fn react(&mut self, key: Key, now: u32, focus_ms: f32) -> Outcome {
+    pub fn key(&mut self, d: &Draw, key: Key, now: u32) -> Outcome {
+        if self.look != d.look {
+            self.look = d.look.clone();
+        }
+        self.react(key, now)
+    }
+
+    fn react(&mut self, key: Key, now: u32) -> Outcome {
         self.pointer = None;
         self.settle(now);
+        let before = self.focused_bead();
         let outcome = match self.kind {
             Kind::Controls => self.controls_key(key, now),
             Kind::Inputs(_) => self.inputs_key(key, now),
         };
-        self.lift_focused(now, focus_ms);
+        self.lift_focused(before, now);
         outcome
     }
 
-    fn lift_focused(&mut self, now: u32, focus_ms: f32) {
-        let focused = cell_index(self.grid, cell_at(self.grid, self.row, self.x).0);
-        for (i, lift) in self.lifts.iter_mut().enumerate() {
-            lift.go(if i == focused { 1.0 } else { 0.0 }, focus_ms, &EASE_OUT, now);
+    fn focused_bead(&self) -> (u8, usize) {
+        match (&self.kind, &self.menu) {
+            (Kind::Inputs(_), _) => (2, self.input_index),
+            (_, Some(menu)) => (1, menu.index),
+            _ => (0, cell_index(self.grid, cell_at(self.grid, self.row, self.x).0)),
         }
-        if let Some(cell) = self.menu.as_ref().map(|m| m.cell) {
-            let count = self.menu_items(cell, &tvcontrols::values()).len();
-            if let Some(menu) = self.menu.as_mut() {
-                if count > 0 {
-                    menu.index = menu.index.min(count - 1);
-                }
-                if menu.lifts.len() != count {
-                    menu.lifts = (0..count).map(|i| Anim::still(if i == menu.index { 1.0 } else { 0.0 })).collect();
-                }
-                for (i, lift) in menu.lifts.iter_mut().enumerate() {
-                    lift.go(if i == menu.index { 1.0 } else { 0.0 }, focus_ms, &EASE_OUT, now);
-                }
+    }
+
+    fn sync_menu_len(&mut self, count: usize) {
+        if let Some(menu) = self.menu.as_mut() {
+            if count > 0 {
+                menu.index = menu.index.min(count - 1);
+                menu.chosen = menu.chosen.min(count - 1);
+            }
+            if menu.beads.len() != count {
+                menu.beads = (0..count).map(|i| Bead::still(if i == menu.index { 1.0 } else { 0.0 })).collect();
+            }
+            if menu.arrive.len() != count {
+                menu.arrive = vec![Spring::still(1.0); count];
             }
         }
+    }
+
+    fn lift_focused(&mut self, before: (u8, usize), now: u32) {
+        let (lift_ms, bounce) = (self.look.row_lift_ms, self.look.row_lift_bounce);
+        if let Some(cell) = self.menu.as_ref().filter(|m| m.ends_at.is_none()).map(|m| m.cell) {
+            let count = self.menu_items(cell, &tvcontrols::values()).len();
+            self.sync_menu_len(count);
+        }
+        let after = self.focused_bead();
         let count = self.inputs.lock().ok().and_then(|l| l.as_ref().map(Vec::len)).unwrap_or(0);
-        if self.input_lifts.len() != count {
-            self.input_lifts = (0..count).map(|i| Anim::still(if i == self.input_index { 1.0 } else { 0.0 })).collect();
+        if self.input_beads.len() != count {
+            self.input_beads = (0..count).map(|i| Bead::still(if i == self.input_index { 1.0 } else { 0.0 })).collect();
         }
-        for (i, lift) in self.input_lifts.iter_mut().enumerate() {
-            lift.go(if i == self.input_index { 1.0 } else { 0.0 }, focus_ms, &EASE_OUT, now);
+        let beads: &mut Vec<Bead> = match after.0 {
+            2 => &mut self.input_beads,
+            1 => match self.menu.as_mut() {
+                Some(menu) if menu.ends_at.is_none() => &mut menu.beads,
+                _ => return,
+            },
+            _ => &mut self.beads,
+        };
+        for (i, bead) in beads.iter_mut().enumerate() {
+            let want = if i == after.1 { 1.0 } else { 0.0 };
+            if bead.lift.target() != want {
+                bead.lift.to(want, if want > 0.0 { lift_ms } else { lift_ms * 0.7 }, if want > 0.0 { bounce } else { 0.0 }, now);
+            }
         }
+        let _ = before;
     }
 
     fn settle(&mut self, now: u32) {
-        let Some(morph) = self.morph else { return };
-        if (now.wrapping_sub(morph.start) as i32) as f32 >= morph.ms {
-            self.morph = None;
-            if !morph.open {
-                self.menu = None;
-            }
+        if self.menu.as_ref().and_then(|m| m.ends_at).is_some_and(|end| (now.wrapping_sub(end) as i32) >= 0) {
+            self.menu = None;
         }
-    }
-
-    fn morph_t(&self, now: u32) -> Option<(bool, f32)> {
-        self.morph.map(|m| (m.open, ((now.wrapping_sub(m.start) as i32) as f32 / m.ms).clamp(0.0, 1.0)))
     }
 
     fn double_down(&mut self, now: u32) -> Outcome {
@@ -760,36 +734,39 @@ impl ControlCenter {
         !self.closing
             && self.kind == Kind::Controls
             && self.menu.is_none()
-            && self.morph.is_none()
             && !self.backlight_editing
             && cell_at(self.grid, self.row, self.x).0 == Cell::ScreenOff
     }
 
     pub fn click_on_release(&mut self, d: &Draw, x: f32, y: f32, now: u32) -> bool {
-        self.click_on_release_at(x, y, now, d.look.focus_ms)
+        if self.look != d.look {
+            self.look = d.look.clone();
+        }
+        self.click_on_release_at(x, y, now)
     }
 
-    fn click_on_release_at(&mut self, x: f32, y: f32, now: u32, focus_ms: f32) -> bool {
+    fn click_on_release_at(&mut self, x: f32, y: f32, now: u32) -> bool {
         if self.closing || self.kind != Kind::Controls {
             return false;
         }
         self.settle(now);
-        if self.scroll_selecting || self.menu.is_some() || self.morph.is_some() {
+        if self.scroll_selecting || self.menu.is_some() {
             return false;
         }
+        let before = self.focused_bead();
         if let Some(Hit::Cell(row, col, Cell::ScreenOff)) = self.hit_at(x, y) {
             self.pointer = Some((x, y));
             if cell_at(self.grid, self.row, self.x).0 != Cell::ScreenOff {
                 self.go_to(row, col);
             }
-            self.lift_focused(now, focus_ms);
+            self.lift_focused(before, now);
             return true;
         }
         false
     }
 
     fn hit_at(&self, x: f32, y: f32) -> Option<Hit> {
-        if self.closing || self.morph.is_some() {
+        if self.closing || self.menu.as_ref().is_some_and(|m| m.ends_at.is_some()) {
             return None;
         }
         match self.kind {
@@ -851,12 +828,16 @@ impl ControlCenter {
     }
 
     pub fn point(&mut self, d: &Draw, x: f32, y: f32, now: u32) -> bool {
-        self.point_at(x, y, now, d.look.focus_ms)
+        if self.look != d.look {
+            self.look = d.look.clone();
+        }
+        self.point_at(x, y, now)
     }
 
-    fn point_at(&mut self, x: f32, y: f32, now: u32, focus_ms: f32) -> bool {
+    fn point_at(&mut self, x: f32, y: f32, now: u32) -> bool {
         self.pointer = Some((x, y));
         self.settle(now);
+        let before = self.focused_bead();
         let changed = match self.hit_at(x, y) {
             Some(Hit::Cell(row, col, cell)) => {
                 if cell_at(self.grid, self.row, self.x).0 != cell {
@@ -891,22 +872,25 @@ impl ControlCenter {
             None => false,
         };
         if changed {
-            self.lift_focused(now, focus_ms);
+            self.lift_focused(before, now);
         }
         changed
     }
 
     pub fn click(&mut self, d: &Draw, x: f32, y: f32, now: u32) -> Outcome {
-        self.click_at(x, y, now, d.look.focus_ms)
+        if self.look != d.look {
+            self.look = d.look.clone();
+        }
+        self.click_at(x, y, now)
     }
 
-    fn click_at(&mut self, x: f32, y: f32, now: u32, focus_ms: f32) -> Outcome {
+    fn click_at(&mut self, x: f32, y: f32, now: u32) -> Outcome {
         self.settle(now);
-        if self.scroll_selecting && self.menu.is_some() {
-            self.morph = None;
+        let before = self.focused_bead();
+        if self.scroll_selecting && self.menu.as_ref().is_some_and(|m| m.ends_at.is_none()) {
             self.scroll_selecting = false;
             let out = self.close_menu(true, now);
-            self.lift_focused(now, focus_ms);
+            self.lift_focused(before, now);
             return out;
         }
         self.pointer = Some((x, y));
@@ -936,7 +920,7 @@ impl ControlCenter {
                 self.input_index = idx;
                 self.inputs_key(Key::Ok, now)
             }
-            None if self.morph.is_some() => Outcome::Stay,
+            None if self.menu.as_ref().is_some_and(|m| m.ends_at.is_some()) => Outcome::Stay,
             None if self.menu.is_some() => {
                 self.scroll_selecting = false;
                 self.close_menu(false, now)
@@ -948,21 +932,25 @@ impl ControlCenter {
             }
             None => Outcome::Close,
         };
-        self.lift_focused(now, focus_ms);
+        self.lift_focused(before, now);
         outcome
     }
 
     /// Handles a scroll wheel tick (`delta_y > 0` up, `< 0` down).
     /// Returns `(outcome, hide_pointer)` where `hide_pointer` asks the host to hide the Magic Remote cursor.
     pub fn wheel(&mut self, d: &Draw, delta_y: i32, now: u32) -> (Outcome, bool) {
-        self.wheel_at(delta_y, now, d.look.focus_ms)
+        if self.look != d.look {
+            self.look = d.look.clone();
+        }
+        self.wheel_at(delta_y, now)
     }
 
-    fn wheel_at(&mut self, delta_y: i32, now: u32, focus_ms: f32) -> (Outcome, bool) {
+    fn wheel_at(&mut self, delta_y: i32, now: u32) -> (Outcome, bool) {
         if delta_y == 0 || self.closing {
             return (Outcome::Stay, false);
         }
         self.settle(now);
+        let before = self.focused_bead();
         match self.kind {
             Kind::Inputs(_) => {
                 let shown = self.inputs.lock().ok().and_then(|l| l.clone()).unwrap_or_default();
@@ -972,14 +960,14 @@ impl ControlCenter {
                     self.input_index += 1;
                 }
                 self.bottom_down = None;
-                self.lift_focused(now, focus_ms);
+                self.lift_focused(before, now);
                 (Outcome::Stay, false)
             }
             Kind::Controls => {
+                if self.menu.as_ref().is_some_and(|m| m.ends_at.is_some()) {
+                    return (Outcome::Stay, false);
+                }
                 if let Some(cell) = self.menu.as_ref().map(|m| m.cell) {
-                    if self.morph.is_some_and(|m| !m.open) {
-                        return (Outcome::Stay, false);
-                    }
                     let count = self.menu_items(cell, &tvcontrols::values()).len();
                     if let Some(menu) = self.menu.as_mut() {
                         if delta_y > 0 {
@@ -989,11 +977,8 @@ impl ControlCenter {
                         }
                     }
                     self.scroll_selecting = true;
-                    self.lift_focused(now, focus_ms);
+                    self.lift_focused(before, now);
                     return (Outcome::Stay, true);
-                }
-                if self.morph.is_some() {
-                    return (Outcome::Stay, false);
                 }
                 let hovered = self.pointer.and_then(|(px, py)| self.hit_at(px, py));
                 match hovered {
@@ -1002,7 +987,7 @@ impl ControlCenter {
                             self.go_to(row, col);
                         }
                         self.adjust_backlight(if delta_y > 0 { BACKLIGHT_STEP } else { -BACKLIGHT_STEP });
-                        self.lift_focused(now, focus_ms);
+                        self.lift_focused(before, now);
                         (Outcome::Stay, false)
                     }
                     Some(Hit::Cell(row, col, cell @ (Cell::Sound | Cell::Picture | Cell::Clock | Cell::Sleep))) => {
@@ -1022,12 +1007,12 @@ impl ControlCenter {
                             }
                         }
                         self.scroll_selecting = true;
-                        self.lift_focused(now, focus_ms);
+                        self.lift_focused(before, now);
                         (Outcome::Stay, true)
                     }
                     _ if self.backlight_editing => {
                         self.adjust_backlight(if delta_y > 0 { BACKLIGHT_STEP } else { -BACKLIGHT_STEP });
-                        self.lift_focused(now, focus_ms);
+                        self.lift_focused(before, now);
                         (Outcome::Stay, false)
                     }
                     _ => (Outcome::Stay, false),
@@ -1037,39 +1022,7 @@ impl ControlCenter {
     }
 
     fn controls_key(&mut self, key: Key, now: u32) -> Outcome {
-        if self.morph.is_some() {
-            if self.scroll_selecting && self.morph.is_some_and(|m| m.open) {
-                if let Some(cell) = self.menu.as_ref().map(|m| m.cell) {
-                    let count = self.menu_items(cell, &tvcontrols::values()).len();
-                    return match key {
-                        Key::Back => {
-                            self.morph = None;
-                            self.scroll_selecting = false;
-                            self.close_menu(false, now)
-                        }
-                        Key::Ok => {
-                            self.morph = None;
-                            self.scroll_selecting = false;
-                            self.close_menu(true, now)
-                        }
-                        Key::Up => {
-                            if let Some(menu) = self.menu.as_mut() {
-                                menu.index = menu.index.saturating_sub(1);
-                            }
-                            Outcome::Stay
-                        }
-                        Key::Down => {
-                            if let Some(menu) = self.menu.as_mut() {
-                                if count > 0 {
-                                    menu.index = (menu.index + 1).min(count - 1);
-                                }
-                            }
-                            Outcome::Stay
-                        }
-                        _ => Outcome::Stay,
-                    };
-                }
-            }
+        if self.menu.as_ref().is_some_and(|m| m.ends_at.is_some()) {
             return Outcome::Stay;
         }
         if let Some(cell) = self.menu.as_ref().map(|m| m.cell) {
@@ -1201,30 +1154,104 @@ impl ControlCenter {
     }
 
     fn open_menu(&mut self, cell: Cell, now: u32) {
+        let l = self.look.clone();
         let values = tvcontrols::values();
         let list = self.menu_items(cell, &values);
-        let index = match cell {
+        let n = list.len();
+        if n == 0 {
+            return;
+        }
+        let (placements, total_h) = layout_items(&list);
+        let chosen = match cell {
             Cell::Sound => list.iter().position(|o| o.kind == OptionKind::Output && o.active).unwrap_or(0),
             _ => list.iter().position(|o| o.active).unwrap_or(0),
         };
-        let lifts = (0..list.len()).map(|i| Anim::still(if i == index { 1.0 } else { 0.0 })).collect();
-        self.menu = Some(Menu { cell, index, lifts });
-        self.morph = Some(Morph { open: true, start: now, ms: Self::morph_ms(OPEN_MS, list.len()) });
-    }
-
-    fn morph_ms(ms: f32, count: usize) -> f32 {
-        ms * if count > LONG_LIST { LONG_STRETCH } else { 1.0 }
+        let max_list_h = (DESIGN_H - self.corner.1 - 44.0).max(OPT_H);
+        let scroll_y = if total_h > max_list_h {
+            (placements[chosen].cy - max_list_h / 2.0).clamp(0.0, total_h - max_list_h)
+        } else {
+            0.0
+        };
+        let (x, y, w, h) = cell_box(self.grid, cell);
+        let home = [x + w / 2.0, y + h / 2.0, w / 2.0, h / 2.0];
+        let mut tile = home.map(Spring::still);
+        let at = cell_index(self.grid, cell);
+        self.beads[at].press(l.row_press_depth, &l, now);
+        let mut tile_ink = Spring::still(1.0);
+        tile_ink.to(0.0, 120.0, 0.0, now);
+        let cells: Vec<(usize, f32)> = self.grid.iter().flat_map(|r| r.iter().map(|c| c.0)).map(|c| {
+            let (cx, cy, cw, ch) = cell_box(self.grid, c);
+            (cell_index(self.grid, c), ((cx + cw / 2.0 - home[0]).powi(2) + (cy + ch / 2.0 - home[1]).powi(2)).sqrt())
+        }).collect();
+        let mut recede = vec![Spring::still(0.0); self.beads.len()];
+        let mut near = cells.clone();
+        near.sort_by(|a, b| a.1.total_cmp(&b.1));
+        for (rank, (i, _)) in near.iter().enumerate() {
+            if *i != at {
+                recede[*i].to_after(rank as f32 * 18.0, 1.0, 260.0, 0.0, now);
+            }
+        }
+        let far = chosen.max(n - 1 - chosen).max(1) as f32;
+        let list_ms = l.cc_menu_ms * (n as f32 / 4.0).sqrt();
+        let target = [CONTROLS_W / 2.0, placements[chosen].cy - scroll_y, CONTROLS_W / 2.0, OPT_H / 2.0];
+        for (s, to) in tile.iter_mut().zip(target) {
+            s.to_after(60.0, to, l.cc_menu_ms, l.cc_menu_bounce, now);
+        }
+        let mut arrive = vec![Spring::still(0.0); n];
+        for (j, s) in arrive.iter_mut().enumerate() {
+            if j == chosen {
+                s.set(1.0);
+                continue;
+            }
+            let apart = (j as f32 - chosen as f32).abs();
+            s.to_after(60.0 + apart * l.cc_menu_stagger, 1.0, list_ms * (0.65 + 0.35 * apart / far), l.cc_menu_bounce, now);
+        }
+        let mut ink = Spring::still(0.0);
+        ink.to_after(140.0 + l.cc_menu_stagger * 2.0, 1.0, 220.0, 0.0, now);
+        let beads = (0..n).map(|i| Bead::still(if i == chosen { 1.0 } else { 0.0 })).collect();
+        self.menu = Some(Menu { cell, index: chosen, chosen, beads, arrive, tile, home, ink, tile_ink, recede, ends_at: None });
     }
 
     fn close_menu(&mut self, pick: bool, now: u32) -> Outcome {
-        let Some((cell, index)) = self.menu.as_ref().map(|m| (m.cell, m.index)) else { return Outcome::Stay };
+        let Some((cell, index)) = self.menu.as_ref().filter(|m| m.ends_at.is_none()).map(|m| (m.cell, m.index)) else { return Outcome::Stay };
         let values = tvcontrols::values();
         let list = self.menu_items(cell, &values);
         let outcome = match list.get(index) {
             Some(item) if pick => self.apply(cell, item, &values),
             _ => Outcome::Stay,
         };
-        self.morph = Some(Morph { open: false, start: now, ms: Self::morph_ms(CLOSE_MS, list.len()) });
+        let l = self.look.clone();
+        let Some(menu) = self.menu.as_mut() else { return outcome };
+        let wait = if pick {
+            if let Some(bead) = menu.beads.get_mut(index) {
+                bead.press(l.row_press_depth, &l, now);
+            }
+            90.0
+        } else {
+            0.0
+        };
+        let n = menu.arrive.len();
+        let far = menu.chosen.max(n - 1 - menu.chosen).max(1) as f32;
+        menu.ink.to_after(wait, 0.0, 110.0, 0.0, now);
+        let pour_ms = l.cc_menu_ms * (n as f32 / 4.0).sqrt() * 0.75;
+        let mut rows_done: f32 = 0.0;
+        for (j, s) in menu.arrive.iter_mut().enumerate() {
+            if j == menu.chosen {
+                continue;
+            }
+            let apart = (j as f32 - menu.chosen as f32).abs();
+            let (start, ms) = (wait + (far - apart) * l.cc_menu_stagger * 0.6, pour_ms * (0.65 + 0.35 * apart / far));
+            s.to_after(start, 0.0, ms, 0.0, now);
+            rows_done = rows_done.max(start + ms);
+        }
+        for (s, to) in menu.tile.iter_mut().zip(menu.home) {
+            s.to_after(wait, to, l.cc_return_ms, l.cc_menu_bounce, now);
+        }
+        menu.tile_ink.to_after(wait + 120.0, 1.0, 200.0, 0.0, now);
+        for (i, s) in menu.recede.iter_mut().enumerate() {
+            s.to_after(wait + 40.0 + i as f32 * 14.0, 0.0, 320.0, l.cc_cell_wobble, now);
+        }
+        menu.ends_at = Some(now.wrapping_add((wait + rows_done.max(l.cc_return_ms) + 200.0) as u32));
         outcome
     }
 
@@ -1371,25 +1398,21 @@ impl ControlCenter {
         }
     }
 
-    fn grown(&self, button: usize, now: u32, look: &Look) -> (Scale, f32) {
-        let g = self.grow.at(now);
-        let (s, alpha) = if self.closing {
-            let t = 1.0 - g;
-            (1.0 - (1.0 - look.cc_close_to) * t, 1.0 - ramp(t, look.cc_close_fade, 1.0))
-        } else {
-            (GROW_FROM + (1.0 - GROW_FROM) * g, g)
-        };
-        (Scale { ox: pill_left(button) + BUTTON / 2.0, oy: BUTTON_TOP + BUTTON / 2.0, s }, alpha)
-    }
-
     pub fn close(&mut self, now: u32, look: &Look) {
         if self.closing {
             return;
         }
+        self.look = look.clone();
         self.closing = true;
-        let from = self.grow.at(now);
-        self.grow = Anim::still(from);
-        self.grow.go(0.0, look.cc_close_ms * from, &EASE_IN, now);
+        let l = &self.look;
+        self.ink.to(0.0, 110.0, 0.0, now);
+        let n = self.rows_in.len();
+        for (r, s) in self.rows_in.iter_mut().enumerate() {
+            s.to_after((n - 1 - r) as f32 * l.cc_row_stagger_ms * 0.5 + 40.0, 0.0, l.cc_close_ms, l.cc_close_bounce, now);
+        }
+        self.open_y.to_after(60.0, 0.0, l.cc_close_ms, l.cc_close_bounce, now);
+        self.open_x.to_after(60.0 + l.cc_pinch_ms, 0.0, l.cc_close_ms, l.cc_close_bounce, now);
+        self.shown.to_after(l.cc_close_ms * 0.55, 0.0, 120.0, 0.0, now);
     }
 
     pub fn closing(&self) -> bool {
@@ -1397,11 +1420,22 @@ impl ControlCenter {
     }
 
     pub fn closed(&self, now: u32) -> bool {
-        self.closing && !self.grow.busy(now)
+        self.closing && !self.shown.busy(now)
+    }
+
+    fn place(&self, now: u32) -> Place {
+        let reach = |s: &Spring| 0.06 + 0.94 * s.at(now).max(0.0);
+        Place { ox: self.origin.0, oy: self.origin.1, sx: reach(&self.open_x), sy: reach(&self.open_y) }
+    }
+
+    fn row_place(&self, r: usize, left: f32, top: f32, width: f32, step: f32, now: u32) -> (f32, f32, f32) {
+        let v = self.rows_in.get(r).map_or(1.0, |s| s.at(now));
+        let k = 0.9 + 0.1 * v.max(0.0);
+        (left + width * 0.6, top + r as f32 * step + (1.0 - v) * -26.0 * (r as f32 + 1.0), k)
     }
 
     fn glass(d: &Draw, cx: f32, cy: f32, w: f32, h: f32, f: f32, alpha: f32) {
-        d.glass(&Glass { x: cx - w / 2.0, y: cy - h / 2.0, w, h, radius: h / 2.0, blur: f, sheen: 1.0 + 1.6 * f, rim: 1.0 + 0.6 * f, alpha });
+        d.glass_bent(&Glass { x: cx - w / 2.0, y: cy - h / 2.0, w, h, radius: h / 2.0, blur: f, sheen: 1.0 + 1.6 * f, rim: 1.0 + 0.6 * f, alpha }, d.look.cc_glass_depth, d.look.cc_glass_bend);
     }
 
     fn mark(d: &mut Draw, path: &'static str, size: i32, cx: f32, cy: f32, k: f32, ink: [f32; 3], alpha: f32) {
@@ -1452,36 +1486,42 @@ impl ControlCenter {
         }
     }
 
-    fn draw_cell(&self, d: &mut Draw, cell: Cell, cx: f32, cy: f32, scale: f32, f: f32, alpha: f32, values: &Controls) {
-        let (_, _, w, h) = cell_box(self.grid, cell);
-        let k = scale * (1.0 + (FOCUS_LIFT - 1.0) * f);
-        Self::glass(d, cx, cy, w * k, h * k, f, alpha);
+    fn draw_cell(&self, d: &mut Draw, cell: Cell, cx: f32, cy: f32, w: f32, h: f32, k: f32, f: f32, alpha: f32, ink: f32, values: &Controls) {
+        if alpha <= 0.004 {
+            return;
+        }
+        Self::glass(d, cx, cy, w, h, f, alpha);
+        let ink = ink * alpha;
+        if ink <= 0.0 {
+            return;
+        }
         match cell {
-            Cell::Sound | Cell::Picture | Cell::Clock | Cell::Sleep => Self::row_inside(d, &self.tile_row(cell, values), cx, cy, k, alpha),
+            Cell::Sound | Cell::Picture | Cell::Clock | Cell::Sleep => Self::row_inside(d, &self.tile_row(cell, values), cx, cy, k, ink),
             Cell::Backlight => {
+                let (_, _, bw, bh) = cell_box(self.grid, cell);
                 let editing = self.backlight_editing;
                 if let Some(level) = values.backlight {
-                    let fill = backlight_fill(d, w, h, level);
-                    let fill_alpha = if editing { alpha } else { (FILL_UNFOCUSED + (1.0 - FILL_UNFOCUSED) * f) * alpha };
-                    d.picture(fill, cx - w * k / 2.0, cy - h * k / 2.0, w * k, h * k, fill_alpha);
+                    let fill = backlight_fill(d, bw, bh, level);
+                    let fill_alpha = if editing { ink } else { (FILL_UNFOCUSED + (1.0 - FILL_UNFOCUSED) * f) * ink };
+                    d.picture(fill, cx - w / 2.0, cy - h / 2.0, w, h, fill_alpha);
                 }
-                let left = -w / 2.0 + 22.0;
-                let ink = if editing { ACCENT_ON } else { GLYPH_INK };
-                let glyph_alpha = if editing { alpha } else { GLYPH_ALPHA * alpha };
-                Self::mark(d, SUN, 34, cx + (left + 17.0) * k, cy, k, ink, glyph_alpha);
+                let left = -bw / 2.0 + 22.0;
+                let glyph_ink = if editing { ACCENT_ON } else { GLYPH_INK };
+                let glyph_alpha = if editing { ink } else { GLYPH_ALPHA * ink };
+                Self::mark(d, SUN, 34, cx + (left + 17.0) * k, cy, k, glyph_ink, glyph_alpha);
                 if let Some(text) = d.text(cell_label(cell), &NAME) {
-                    text.draw_scaled(d, cx + (left + 34.0 + 12.0) * k, cy + 8.0 * k, k, alpha);
+                    text.draw_scaled(d, cx + (left + 34.0 + 12.0) * k, cy + 8.0 * k, k, ink);
                 }
                 if let Some(level) = values.backlight {
                     let num_style = if editing { Style { ink: ACCENT_ON, ..NUMBER } } else { NUMBER };
                     if let Some(text) = d.text(&level.to_string(), &num_style) {
-                        text.draw_scaled(d, cx + (w / 2.0 - 26.0) * k - text.advance * k, cy + 8.0 * k, k, alpha);
+                        text.draw_scaled(d, cx + (bw / 2.0 - 26.0) * k - text.advance * k, cy + 8.0 * k, k, ink);
                     }
                 }
             }
             _ => {
                 let on = cell == Cell::Eye && values.eye_comfort;
-                Self::mark(d, circle_glyph(cell), 44, cx, cy, k, if on { ACCENT_ON } else { GLYPH_INK }, if on { alpha } else { GLYPH_ALPHA * alpha });
+                Self::mark(d, circle_glyph(cell), 44, cx, cy, k, if on { ACCENT_ON } else { GLYPH_INK }, if on { ink } else { GLYPH_ALPHA * ink });
             }
         }
     }
@@ -1500,114 +1540,146 @@ impl ControlCenter {
 
     fn draw_controls(&mut self, d: &mut Draw, now: u32) {
         let values = tvcontrols::values();
-        let (grown, grow_alpha) = self.grown(CONTROLS_BUTTON, now, &d.look);
+        let place = self.place(now);
+        let (shown, ink) = (self.shown.at(now).clamp(0.0, 1.0), self.ink.at(now).clamp(0.0, 1.0));
         let (left, top) = (DESIGN_W - self.corner.0 - CONTROLS_W, self.corner.1);
-        let max_list_h = (DESIGN_H - top - 44.0).max(OPT_H);
-        let menu = self.menu.as_ref().map(|m| (m.cell, m.index, m.lifts.iter().map(|l| l.at(now)).collect::<Vec<f32>>()));
-        let list_data = menu.as_ref().map(|(cell, _, _)| {
-            let items = self.menu_items(*cell, &values);
-            let (placements, total_h) = layout_items(&items);
-            (items, placements, total_h)
-        });
-        let morph = self.morph_t(now);
-        let geo = menu.as_ref().zip(list_data.as_ref()).map(|((cell, _, _), (_, _, total_h))| geometry(self.grid, *cell, total_h.min(max_list_h)));
-        let (grid_scale, grid_alpha) = match (morph, menu.is_some()) {
-            (Some((true, t)), _) => (1.0 - GRID_SHRINK * ease_out(ramp(t, 0.0, 0.4)), 1.0 - ramp(t, 0.08, 0.4)),
-            (Some((false, t)), _) => (1.0 - GRID_SHRINK + GRID_SHRINK * ease_out(ramp(t, 0.2, 1.0)), ramp(t, 0.25, 0.85)),
-            (None, true) => (1.0, 0.0),
-            (None, false) => (1.0, 1.0),
-        };
-        let shrink = match geo {
-            Some(g) => Scale { ox: left + g.x + g.w / 2.0, oy: top + g.y + g.h / 2.0, s: grid_scale },
-            None => Scale::none(),
-        };
-        let place = |x: f32, y: f32| {
-            let (x, y) = shrink.at(x, y);
-            grown.at(x, y)
-        };
-        let outer = grid_scale * grown.s;
-        if grid_alpha > 0.0 {
-            let hidden = match (morph, &menu) {
-                (Some((true, _)), Some((cell, _, _))) => Some(*cell),
-                _ => None,
-            };
-            for cell in self.grid.iter().flat_map(|r| r.iter().map(|c| c.0)) {
-                if Some(cell) == hidden {
+        let menu_cell = self.menu.as_ref().map(|m| m.cell);
+        let step = UNIT + GAP;
+        for (r, cells) in self.grid.iter().enumerate() {
+            let (rx, ry, rk) = self.row_place(r, left, top, CONTROLS_W, step, now);
+            for &(cell, _) in cells.iter() {
+                if Some(cell) == menu_cell {
                     continue;
                 }
                 let (x, y, w, h) = cell_box(self.grid, cell);
-                let (cx, cy) = place(left + x + w / 2.0, top + y + h / 2.0);
-                let f = self.lifts[cell_index(self.grid, cell)].at(now);
-                self.draw_cell(d, cell, cx, cy, outer, f, grow_alpha * grid_alpha, &values);
+                let at = cell_index(self.grid, cell);
+                let bead = &self.beads[at];
+                let f = bead.lift.at(now);
+                let p = bead.press.at(now);
+                let lift = 1.0 + (FOCUS_LIFT - 1.0) * f;
+                let (mut sx, mut sy, mut alpha) = (lift * (1.0 + p * 0.45), lift * (1.0 - p), shown);
+                if let Some(menu) = &self.menu {
+                    let rc = menu.recede[at].at(now);
+                    sx *= 1.0 - 0.18 * rc;
+                    sy *= 1.0 - 0.18 * rc;
+                    alpha *= (1.0 - rc).clamp(0.0, 1.0);
+                }
+                let (cx, cy) = (left + x + w / 2.0, top + y + h / 2.0);
+                let (cx, cy) = (rx + (cx - rx) * rk, ry + (cy - (top + r as f32 * step)) * rk);
+                let (cx, cy) = place.at(cx, cy);
+                let k = rk * place.ink() * (sx * sy).sqrt();
+                self.draw_cell(d, cell, cx, cy, w * sx * rk * place.sx, h * sy * rk * place.sy, k, f.clamp(0.0, 1.0), alpha, ink, &values);
             }
+        }
+        if self.menu.is_none() {
             if let Some(caption) = self.caption(&values) {
                 if let Some(text) = d.text(&caption, &CAPTION) {
-                    let (cx, cy) = place(left + CONTROLS_W / 2.0, top + self.grid.len() as f32 * (UNIT + GAP) + CAPTION_H / 2.0);
-                    text.draw_scaled(d, cx - text.advance * outer / 2.0, cy + 8.0 * outer, outer, grow_alpha * grid_alpha);
+                    let (cx, cy) = place.at(left + CONTROLS_W / 2.0, top + self.grid.len() as f32 * step + CAPTION_H / 2.0);
+                    let k = place.ink();
+                    text.draw_scaled(d, cx - text.advance * k / 2.0, cy + 8.0 * k, k, shown * ink);
                 }
             }
         }
-        let (Some((cell, index, lifts)), Some((list, placements, total_h)), Some(g)) = (menu, list_data, geo) else { return };
-        let (lx, ly, fit, list_alpha) = match morph {
-            Some((open, t)) => {
-                let at = if open { opening(&g, t) } else { opening(&g, 1.0 - ease_out(ramp(t, 0.0, 0.7))) };
-                let (pw, ph) = (g.w * at.sx, g.h * at.sy);
-                if open {
-                    let (px, py) = grown.at(left + g.x + at.tx + pw / 2.0, top + g.y + at.ty + ph / 2.0);
-                    let (w, h) = (pw * grown.s, ph * grown.s);
-                    let rim = 1.0 - ramp(t, 0.0, 0.1);
-                    d.glass(&Glass { x: px - w / 2.0, y: py - h / 2.0, w, h, radius: at.r * grown.s, blur: 1.0, sheen: 2.6, rim: 1.6 * rim, alpha: grow_alpha * (1.0 - ramp(t, 0.2, 0.5)) });
-                    Self::row_inside(d, &self.tile_row(cell, &values), px, py, FOCUS_LIFT * grown.s, grow_alpha * (1.0 - ramp(t, 0.06, 0.27)));
-                }
-                let fit = ((pw - 2.0 * PILL_PAD) / g.fw).min((ph - 2.0 * PILL_PAD) / g.fh).clamp(0.0, 1.0);
-                let lx = g.x + at.tx + (pw - fit * g.fw) / 2.0;
-                let ly = g.y + at.ty + (ph - fit * g.fh) / 2.0;
-                (lx, ly, fit, if open { ease_out(ramp(t, 0.08, 0.8)) } else { 1.0 - ramp(t, 0.1, 0.7) })
-            }
-            None => (0.0, 0.0, 1.0, 1.0),
-        };
-        if list_alpha <= 0.0 {
+        self.draw_list(d, left, top, &place, shown, &values, now);
+    }
+
+    fn draw_list(&mut self, d: &mut Draw, left: f32, top: f32, place: &Place, shown: f32, values: &Controls, now: u32) {
+        let Some(cell) = self.menu.as_ref().map(|m| m.cell) else { return };
+        let list = self.menu_items(cell, values);
+        if list.is_empty() {
             return;
         }
+        self.sync_menu_len(list.len());
+        let Some(menu) = self.menu.as_ref() else { return };
+        let (placements, total_h) = layout_items(&list);
+        let max_list_h = (DESIGN_H - top - 44.0).max(OPT_H);
         let scrolling = total_h > max_list_h;
         let scroll_y = if scrolling {
-            let focus_cy = placements.get(index).map_or(0.0, |p| p.cy);
+            let focus_cy = placements.get(menu.index).map_or(0.0, |p| p.cy);
             (focus_cy - max_list_h / 2.0).clamp(0.0, total_h - max_list_h)
         } else {
             0.0
         };
-        if scrolling && morph.is_none() {
+        let tile = menu.tile.map(|s| s.at(now));
+        let rects: Vec<(f32, f32, f32, f32, f32)> = (0..list.len())
+            .map(|j| {
+                if j == menu.chosen {
+                    return (tile[0], tile[1], tile[2].max(0.0), tile[3].max(0.0), 1.0);
+                }
+                let v = menu.arrive[j].at(now);
+                let lerp = |a: f32, b: f32| a + (b - a) * v;
+                let target_cy = placements[j].cy - scroll_y;
+                (tile[0] + (CONTROLS_W / 2.0 - tile[0]) * v.clamp(0.0, 1.0), lerp(tile[1], target_cy), lerp(tile[2], CONTROLS_W / 2.0).max(0.0), lerp(tile[3], OPT_H / 2.0).max(0.0), (v * 6.0).clamp(0.0, 1.0))
+            })
+            .collect();
+        let shapes: Vec<Shape> = rects
+            .iter()
+            .enumerate()
+            .map(|(j, &(cx, cy, hw, hh, a))| {
+                let bead = &menu.beads[j];
+                let f = bead.lift.at(now);
+                let p = bead.press.at(now);
+                let lift = if j == menu.chosen && menu.tile_ink.at(now) > 0.5 { 1.0 + (FOCUS_LIFT - 1.0) * f } else { 1.0 + (PRESS_LIFT - 1.0) * f };
+                let (x, y) = place.at(left + cx, top + cy);
+                Shape { cx: x, cy: y, hw: hw * lift * (1.0 + p * 0.45) * place.sx, hh: hh * lift * (1.0 - p) * place.sy, radius: 0.0, focus: f.clamp(0.0, 1.0), alpha: a * shown, list: false, tail: (0.0, 0.0), swell: (0.0, 0.0) }
+            })
+            .collect();
+        let clipped = scrolling && menu.ends_at.is_none();
+        if clipped {
             d.clip(Some((left - 24.0, top - 16.0, CONTROLS_W + 48.0, max_list_h + 32.0)));
         }
-        for (i, (item, place_at)) in list.iter().zip(placements.iter()).enumerate() {
-            if let Some((title, hy)) = place_at.header {
-                let y = hy - scroll_y;
-                if !scrolling || (y + SECTION_H >= -8.0 && y <= max_list_h + 8.0) {
-                    let (hx, hcy) = grown.at(left + lx + fit * 22.0, top + ly + fit * (y + SECTION_H - 9.0));
-                    if let Some(text) = d.text(title, &SECTION) {
-                        text.draw_scaled(d, hx, hcy, fit * grown.s, 0.62 * grow_alpha * list_alpha);
-                    }
-                }
-            }
-            let item_cy = place_at.cy - scroll_y;
-            if scrolling && (item_cy + OPT_H < -16.0 || item_cy - OPT_H > max_list_h + 16.0) {
+        let mut order: Vec<usize> = (0..shapes.len()).filter(|&j| j != menu.chosen).collect();
+        order.sort_by_key(|&j| std::cmp::Reverse((j as i32 - menu.chosen as i32).abs()));
+        order.push(menu.chosen);
+        for &j in &order {
+            if scrolling && (rects[j].1 + OPT_H < -16.0 || rects[j].1 - OPT_H > max_list_h + 16.0) {
                 continue;
             }
-            let f = lifts.get(i).copied().unwrap_or(if i == index { 1.0 } else { 0.0 });
-            let (cx, cy) = grown.at(left + lx + fit * CONTROLS_W / 2.0, top + ly + fit * item_cy);
-            let k = fit * grown.s * (1.0 + (PRESS_LIFT - 1.0) * f);
-            Self::glass(d, cx, cy, CONTROLS_W * k, OPT_H * k, f, grow_alpha * list_alpha);
-            let row = Row {
-                width: CONTROLS_W,
-                mark: Mark::Glyph(item.glyph, 34),
-                mark_box: 34.0,
-                name: &item.label,
-                sub: item.sub.clone(),
-                ink: if item.active { ACCENT_ON } else { GLYPH_INK },
-            };
-            Self::row_inside(d, &row, cx, cy, k, grow_alpha * list_alpha);
+            let s = shapes[j];
+            if s.alpha > 0.004 && s.hw > 0.5 && s.hh > 0.5 {
+                let f = s.focus;
+                d.glass_bent(&Glass { x: s.cx - s.hw, y: s.cy - s.hh, w: 2.0 * s.hw, h: 2.0 * s.hh, radius: s.hh, blur: f, sheen: 1.0 + 1.6 * f, rim: 1.0 + 0.6 * f, alpha: s.alpha }, d.look.cc_list_glass_depth, d.look.cc_list_glass_bend);
+            }
         }
-        if scrolling && morph.is_none() {
+        let (ink, tile_ink) = (menu.ink.at(now).clamp(0.0, 1.0), menu.tile_ink.at(now).clamp(0.0, 1.0));
+        let tile_shape = shapes[menu.chosen];
+        if tile_ink > 0.0 {
+            let k = place.ink() * (tile_shape.hh / (UNIT / 2.0)).min(tile_shape.hw / (cell_box(self.grid, cell).2 / 2.0));
+            Self::row_inside(d, &self.tile_row(cell, values), tile_shape.cx, tile_shape.cy, k, tile_ink * shown);
+        }
+        if ink > 0.0 {
+            for (j, (item, place_at)) in list.iter().zip(placements.iter()).enumerate() {
+                let landed = if j == menu.chosen { 1.0 } else { ((menu.arrive[j].at(now) - 0.6) / 0.4).clamp(0.0, 1.0) };
+                let a = ink * shown * landed;
+                if a <= 0.0 {
+                    continue;
+                }
+                if let Some((title, hy)) = place_at.header {
+                    let y = hy - scroll_y;
+                    if !scrolling || (y + SECTION_H >= -8.0 && y <= max_list_h + 8.0) {
+                        let (hx, hcy) = place.at(left + 22.0, top + y + SECTION_H - 9.0);
+                        if let Some(text) = d.text(title, &SECTION) {
+                            text.draw_scaled(d, hx, hcy, place.ink(), 0.62 * a);
+                        }
+                    }
+                }
+                if scrolling && (rects[j].1 + OPT_H < -16.0 || rects[j].1 - OPT_H > max_list_h + 16.0) {
+                    continue;
+                }
+                let s = shapes[j];
+                let k = (s.hh / (OPT_H / 2.0)).min(s.hw / (CONTROLS_W / 2.0));
+                let row = Row {
+                    width: CONTROLS_W,
+                    mark: Mark::Glyph(item.glyph, 34),
+                    mark_box: 34.0,
+                    name: &item.label,
+                    sub: item.sub.clone(),
+                    ink: if item.active { ACCENT_ON } else { GLYPH_INK },
+                };
+                Self::row_inside(d, &row, s.cx, s.cy, k, a);
+            }
+        }
+        if clipped {
             d.clip(None);
         }
     }
@@ -1626,33 +1698,44 @@ impl ControlCenter {
 
     fn draw_inputs(&mut self, d: &mut Draw, now: u32) {
         let Some(shown) = self.inputs.lock().ok().and_then(|l| l.clone()) else { return };
-        let (grown, grow_alpha) = self.grown(INPUTS_BUTTON, now, &d.look);
+        let place = self.place(now);
+        let (seen, ink) = (self.shown.at(now).clamp(0.0, 1.0), self.ink.at(now).clamp(0.0, 1.0));
         let (left, top) = (DESIGN_W - self.corner.0 - INPUTS_W, self.corner.1);
         if shown.is_empty() {
             if let Some(text) = d.text("No inputs selected: add some in Settings > Sources", &CAPTION) {
-                let (cx, cy) = grown.at(left + INPUTS_W / 2.0, top + CAPTION_H / 2.0);
-                text.draw_scaled(d, cx - text.advance * grown.s / 2.0, cy + 8.0 * grown.s, grown.s, grow_alpha);
+                let (cx, cy) = place.at(left + INPUTS_W / 2.0, top + CAPTION_H / 2.0);
+                let k = place.ink();
+                text.draw_scaled(d, cx - text.advance * k / 2.0, cy + 8.0 * k, k, seen * ink);
             }
             return;
         }
+        let step = OPT_H + OPT_GAP;
         for (i, input) in shown.iter().enumerate() {
-            let f = self.input_lifts.get(i).map_or(if i == self.input_index { 1.0 } else { 0.0 }, |l| l.at(now));
-            let (cx, cy) = grown.at(left + INPUTS_W / 2.0, top + i as f32 * (OPT_H + OPT_GAP) + OPT_H / 2.0);
-            let k = grown.s * (1.0 + (PRESS_LIFT - 1.0) * f);
-            Self::glass(d, cx, cy, INPUTS_W * k, OPT_H * k, f, grow_alpha);
+            let bead = self.input_beads.get(i).copied().unwrap_or(Bead::still(if i == self.input_index { 1.0 } else { 0.0 }));
+            let f = bead.lift.at(now);
+            let p = bead.press.at(now);
+            let (rx, ry, rk) = self.row_place(i, left, top, INPUTS_W, step, now);
+            let (cx, cy) = (left + INPUTS_W / 2.0, top + i as f32 * step + OPT_H / 2.0);
+            let (cx, cy) = place.at(rx + (cx - rx) * rk, ry + (cy - (top + i as f32 * step)) * rk);
+            let lift = 1.0 + (PRESS_LIFT - 1.0) * f;
+            let (w, h) = (INPUTS_W * lift * (1.0 + p * 0.45) * rk * place.sx, OPT_H * lift * (1.0 - p) * rk * place.sy);
+            let k = lift * rk * place.ink();
+            Self::glass(d, cx, cy, w, h, f.clamp(0.0, 1.0), seen);
             let icon = Self::input_icon(d, &input.icon);
             let row = Row { width: INPUTS_W, mark: Mark::Picture(icon), mark_box: 40.0, name: &input.label, sub: None, ink: GLYPH_INK };
-            Self::row_inside(d, &row, cx, cy, k, grow_alpha);
+            Self::row_inside(d, &row, cx, cy, k, seen * ink);
         }
     }
 
     pub fn opened(&self, now: u32) -> f32 {
-        self.grow.at(now)
+        self.shown.at(now).clamp(0.0, 1.0)
     }
 
     pub fn draw(&mut self, d: &mut Draw, now: u32) {
+        if self.look != d.look {
+            self.look = d.look.clone();
+        }
         self.settle(now);
-        self.lift_focused(now, d.look.focus_ms);
         match self.kind {
             Kind::Controls => self.draw_controls(d, now),
             Kind::Inputs(_) => self.draw_inputs(d, now),
@@ -1661,11 +1744,16 @@ impl ControlCenter {
     }
 
     fn busy(&self, now: u32) -> bool {
-        self.grow.busy(now)
-            || self.morph.is_some_and(|m| ((now.wrapping_sub(m.start) as i32) as f32) < m.ms)
-            || self.lifts.iter().any(|l| l.busy(now))
-            || self.input_lifts.iter().any(|l| l.busy(now))
-            || self.menu.as_ref().is_some_and(|m| m.lifts.iter().any(|l| l.busy(now)))
+        [&self.open_x, &self.open_y, &self.shown, &self.ink].iter().any(|s| s.busy(now))
+            || self.rows_in.iter().any(|s| s.busy(now))
+            || self.beads.iter().any(|b| b.busy(now))
+            || self.input_beads.iter().any(|b| b.busy(now))
+            || self.menu.as_ref().is_some_and(|m| {
+                m.ends_at.is_some()
+                    || m.beads.iter().any(|b| b.busy(now))
+                    || m.arrive.iter().chain(m.tile.iter()).chain(m.recede.iter()).any(|s| s.busy(now))
+                    || [&m.ink, &m.tile_ink].iter().any(|s| s.busy(now))
+            })
     }
 
     pub fn moving(&self, now: u32) -> bool {
@@ -1760,16 +1848,26 @@ mod tests {
     static TV_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
-    fn closing_shrinks_toward_its_button_and_fades_before_it_goes() {
+    fn closing_pinches_back_toward_its_button_and_is_gone_once_it_has_faded() {
         let look = Look::defaults();
-        let mut panel = ControlCenter::fresh(Kind::Controls, "auto", SoundConfig::default(), 0);
+        let mut panel = ControlCenter::fresh(Kind::Controls, "auto", SoundConfig::default(), &look);
         panel.close(1000, &look);
-        let half = 1000 + look.cc_close_ms as u32 / 2;
-        assert_eq!(panel.grown(CONTROLS_BUTTON, 1000, &look).1, 1.0);
-        let (mid, _) = panel.grown(CONTROLS_BUTTON, half, &look);
-        assert!(mid.s < 1.0 && mid.s > look.cc_close_to);
+        assert!(panel.opened(1000) > 0.99);
+        let half = 1000 + (look.cc_close_ms * 0.5) as u32;
+        let place = panel.place(half);
+        assert!(place.sy < place.sx, "it pinches top to bottom first");
         assert!(!panel.closed(half));
-        assert!(panel.closed(1000 + look.cc_close_ms as u32));
+        assert!(panel.closed(1000 + (look.cc_close_ms * 0.55 + 1500.0) as u32));
+    }
+
+    #[test]
+    fn a_new_panel_waits_for_the_drip_then_pours_out_row_by_row() {
+        let look = Look::defaults();
+        let panel = ControlCenter::new(Kind::Controls, "auto", SoundConfig::default(), &look, 200.0, 1602.0, 1000);
+        assert_eq!(panel.opened(1100), 0.0);
+        let early = 1000 + 200 + (look.cc_open_ms * 0.4) as u32;
+        assert!(panel.rows_in[0].at(early) > panel.rows_in[3].at(early));
+        assert!(panel.opened(3000) > 0.99);
     }
 
     #[test]
@@ -1786,11 +1884,11 @@ mod tests {
     }
 
     fn panel() -> ControlCenter {
-        ControlCenter::fresh(Kind::Controls, "auto", SoundConfig::default(), 0)
+        ControlCenter::fresh(Kind::Controls, "auto", SoundConfig::default(), &Look::defaults())
     }
 
     fn press(panel: &mut ControlCenter, keys: &[Key], now: u32) -> Outcome {
-        keys.iter().fold(Outcome::Stay, |_, key| panel.react(*key, now, 160.0))
+        keys.iter().fold(Outcome::Stay, |_, key| panel.react(*key, now))
     }
 
     #[test]
@@ -1819,7 +1917,7 @@ mod tests {
             Kind::Controls,
             "auto",
             SoundConfig { outputs: None, bt_names: Vec::new(), modes: vec!["standard".into(), "movie".into()] },
-            0,
+            &Look::defaults(),
         );
         let items = with_modes.menu_items(Cell::Sound, &values);
         let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
@@ -1846,7 +1944,7 @@ mod tests {
             Kind::Controls,
             "auto",
             SoundConfig { outputs: None, bt_names: Vec::new(), modes: vec!["standard".into(), "movie".into()] },
-            0,
+            &Look::defaults(),
         );
         // Open Sound menu: starts on active output (TV Speakers, index 0)
         press(&mut p, &[Key::Ok], 0);
@@ -1906,7 +2004,7 @@ mod tests {
 
     #[test]
     fn quick_settings_sits_closer_to_the_corner_than_control_center() {
-        let (quick, home) = (ControlCenter::quick(SoundConfig::default(), 0), panel());
+        let (quick, home) = (ControlCenter::quick(SoundConfig::default(), &Look::defaults(), 0), panel());
         assert!(quick.corner.0 < home.corner.0 && quick.corner.1 < home.corner.1);
     }
 
@@ -1920,12 +2018,12 @@ mod tests {
     }
 
     #[test]
-    fn a_clock_format_picked_from_its_list_comes_back_as_the_setting_once_the_list_has_opened() {
+    fn a_list_moves_as_soon_as_it_opens_and_a_clock_format_picked_comes_back_as_the_setting() {
         let mut p = panel();
         press(&mut p, &[Key::Down, Key::Ok], 0);
         assert_eq!(press(&mut p, &[Key::Down], 10), Outcome::Stay);
-        assert_eq!(p.menu.as_ref().map(|m| m.index), Some(0));
-        assert_eq!(press(&mut p, &[Key::Down, Key::Ok], 1000), Outcome::Setting("clockFormat", json!("12h")));
+        assert_eq!(p.menu.as_ref().map(|m| m.index), Some(1));
+        assert_eq!(press(&mut p, &[Key::Ok], 1000), Outcome::Setting("clockFormat", json!("12h")));
         assert_eq!(p.clock_format, "12h");
         press(&mut p, &[Key::Back], 2000);
         assert!(p.menu.is_none());
@@ -1933,7 +2031,7 @@ mod tests {
 
     #[test]
     fn inputs_open_the_one_chosen_and_up_past_the_first_closes() {
-        let mut p = ControlCenter::fresh(Kind::Inputs(Vec::new()), "auto", SoundConfig::default(), 0);
+        let mut p = ControlCenter::fresh(Kind::Inputs(Vec::new()), "auto", SoundConfig::default(), &Look::defaults());
         *p.inputs.lock().unwrap() = Some(vec![
             Input { app_id: "com.webos.app.livetv".into(), label: "Live TV".into(), icon: "tv.png".into() },
             Input { app_id: "com.webos.app.hdmi1".into(), label: "Chromecast".into(), icon: "HDMI_1.png".into() },
@@ -2029,57 +2127,57 @@ mod tests {
 
         // Hover over Backlight and use scroll wheel to change brightness quickly
         let (bx, by) = center(p.grid, Cell::Backlight);
-        assert!(p.point_at(bx, by, 100, 160.0));
+        assert!(p.point_at(bx, by, 100));
         assert_eq!(cell_at(p.grid, p.row, p.x).0, Cell::Backlight);
-        let (out, hide) = p.wheel_at(1, 150, 160.0);
+        let (out, hide) = p.wheel_at(1, 150);
         assert_eq!(out, Outcome::Stay);
         assert!(!hide);
         assert_eq!(tvcontrols::values().backlight, Some(55));
-        let (_, hide) = p.wheel_at(-1, 200, 160.0);
+        let (_, hide) = p.wheel_at(-1, 200);
         assert!(!hide);
         assert_eq!(tvcontrols::values().backlight, Some(50));
 
         // Clicking near the right end of Backlight sets brightness directly
         let (bl_x, bl_y, bl_w, bl_h) = cell_box(p.grid, Cell::Backlight);
-        assert_eq!(p.click_at(left + bl_x + bl_w - 22.0, top + bl_y + bl_h / 2.0, 250, 160.0), Outcome::Stay);
+        assert_eq!(p.click_at(left + bl_x + bl_w - 22.0, top + bl_y + bl_h / 2.0, 250), Outcome::Stay);
         assert_eq!(tvcontrols::values().backlight, Some(100));
 
         // Hover over Sound and scroll down: auto-expands menu, moves to HDMI ARC (index 1), hides pointer
         let (sx, sy) = center(p.grid, Cell::Sound);
-        assert!(p.point_at(sx, sy, 300, 160.0));
-        let (out, hide) = p.wheel_at(-1, 350, 160.0);
+        assert!(p.point_at(sx, sy, 300));
+        let (out, hide) = p.wheel_at(-1, 350);
         assert_eq!(out, Outcome::Stay);
         assert!(hide);
         assert!(p.scroll_selecting());
         assert_eq!(p.menu.as_ref().map(|m| (m.cell, m.index)), Some((Cell::Sound, 1)));
 
-        // Scroll again while morph-open is still running: advances to AirPods (index 2)
-        let (_, hide) = p.wheel_at(-1, 400, 160.0);
+        // Scroll again while open animation is still running: advances to AirPods (index 2)
+        let (_, hide) = p.wheel_at(-1, 400);
         assert!(hide);
         assert_eq!(p.menu.as_ref().map(|m| m.index), Some(2));
 
         // Clicking anywhere (even at Sound's original position) confirms the scrolled item (AirPods)
-        assert_eq!(p.click_at(sx, sy, 450, 160.0), Outcome::Toast("Connecting to AirPods".into(), false));
+        assert_eq!(p.click_at(sx, sy, 450), Outcome::Toast("Connecting to AirPods".into(), false));
         assert!(!p.scroll_selecting());
 
         // After menu closes, hover Picture and scroll down -> expands Picture and scrolls
         let (px, py) = center(p.grid, Cell::Picture);
-        assert!(p.point_at(px, py, 2000, 160.0));
-        let (_, hide) = p.wheel_at(-1, 2050, 160.0);
+        assert!(p.point_at(px, py, 2000));
+        let (_, hide) = p.wheel_at(-1, 2050);
         assert!(hide);
         assert_eq!(p.menu.as_ref().map(|m| m.cell), Some(Cell::Picture));
         let picked_idx = p.menu.as_ref().unwrap().index;
         assert!(picked_idx > 0);
-        assert_eq!(p.click_at(10.0, 10.0, 2100, 160.0), Outcome::Stay);
+        assert_eq!(p.click_at(10.0, 10.0, 2100), Outcome::Stay);
         assert_eq!(tvcontrols::values().picture, PICTURE_MODES[picked_idx]);
 
         // Clicking outside the panel closes it
-        assert_eq!(p.click_at(100.0, 100.0, 3500, 160.0), Outcome::Close);
+        assert_eq!(p.click_at(100.0, 100.0, 3500), Outcome::Close);
     }
 
     #[test]
     fn screen_off_waits_for_ok_or_pointer_release() {
-        let mut p = ControlCenter::quick(SoundConfig::default(), 0);
+        let mut p = ControlCenter::quick(SoundConfig::default(), &Look::defaults(), 0);
         assert!(!p.ok_on_release());
 
         // Navigate to Screen Off (row 2, col 2)
@@ -2095,13 +2193,13 @@ mod tests {
         // Pointer down on Screen Off focuses it and defers activation until release
         let (left, top) = (DESIGN_W - p.corner.0 - CONTROLS_W, p.corner.1);
         let (sx, sy, sw, sh) = cell_box(p.grid, Cell::ScreenOff);
-        assert!(p.click_on_release_at(left + sx + sw / 2.0, top + sy + sh / 2.0, 100, 160.0));
+        assert!(p.click_on_release_at(left + sx + sw / 2.0, top + sy + sh / 2.0, 100));
         assert_eq!(cell_at(p.grid, p.row, p.x).0, Cell::ScreenOff);
         assert!(p.ok_on_release());
 
         // Pointer down on Restart does not defer
         let (rx, ry, rw, rh) = cell_box(p.grid, Cell::Restart);
-        assert!(!p.click_on_release_at(left + rx + rw / 2.0, top + ry + rh / 2.0, 200, 160.0));
+        assert!(!p.click_on_release_at(left + rx + rw / 2.0, top + ry + rh / 2.0, 200));
 
         // Closing cancels release deferral
         p.close(300, &Look::defaults());

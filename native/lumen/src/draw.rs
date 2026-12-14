@@ -7,6 +7,9 @@ use crate::text::{inked, Fonts, Line, Shadow};
 use std::collections::HashMap;
 use std::ffi::CString;
 
+const GLASS_SHADOW_SIDE: f32 = 19.0;
+const GLASS_SHADOW_ABOVE: f32 = 11.0;
+const GLASS_SHADOW_BELOW: f32 = 27.0;
 const PICTURE_BUDGET_BYTES: usize = 28 * 1024 * 1024;
 
 pub struct Programs {
@@ -21,6 +24,7 @@ pub struct Programs {
     pub tile: Program,
     pub picture: Program,
     pub glass: Program,
+    pub liquid: Program,
     pub ink: Program,
     pub dim: Program,
     pub fill: Program,
@@ -66,6 +70,27 @@ pub struct Glass {
     pub sheen: f32,
     pub rim: f32,
     pub alpha: f32,
+}
+
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Shape {
+    pub cx: f32,
+    pub cy: f32,
+    pub hw: f32,
+    pub hh: f32,
+    pub radius: f32,
+    pub focus: f32,
+    pub alpha: f32,
+    pub list: bool,
+    pub tail: (f32, f32),
+    pub swell: (f32, f32),
+}
+
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Drop {
+    pub x: f32,
+    pub y: f32,
+    pub r: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -151,6 +176,7 @@ impl Draw {
             tile: Program::new("tile", shaders::TILE_FRAGMENT),
             picture: Program::new("picture", shaders::PICTURE_FRAGMENT),
             glass: Program::new("glass", shaders::GLASS_FRAGMENT),
+            liquid: Program::new("liquid", shaders::LIQUID_FRAGMENT),
             ink: Program::new("ink", shaders::INK_FRAGMENT),
             dim: Program::new("dim", shaders::DIM_FRAGMENT),
             fill: Program::new("fill", shaders::FILL_FRAGMENT),
@@ -218,11 +244,8 @@ impl Draw {
 
     pub fn clip(&self, area: Option<(f32, f32, f32, f32)>) {
         let Some((x, y, w, h)) = area else { return unsafe { glDisable(GL_SCISSOR_TEST) } };
-        let (sx, sy) = (self.gfx.screen_w as f32 / DESIGN_W, self.gfx.screen_h as f32 / DESIGN_H);
-        unsafe {
-            glEnable(GL_SCISSOR_TEST);
-            glScissor((x * sx) as i32, (self.gfx.screen_h as f32 - (y + h) * sy) as i32, (w * sx).ceil() as i32, (h * sy).ceil() as i32);
-        }
+        unsafe { glEnable(GL_SCISSOR_TEST) }
+        self.gfx.scissor(x, y, w, h);
     }
 
     pub fn plate(&mut self, p: &Plate, x: f32, y: f32, w: f32, h: f32, alpha: f32) {
@@ -286,7 +309,25 @@ impl Draw {
         p.set4(c"u_ink", 0.0, 0.0, 0.0, 1.0);
         unsafe { glBlendFuncSeparate(GL_ZERO, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE_MINUS_SRC_ALPHA) }
         self.gfx.quad(p, x, y, w, h);
-        unsafe { glBlendFuncSeparate(GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE) }
+        self.blend_over(GL_ZERO, GL_ONE);
+    }
+
+    pub fn blend_over(&self, alpha_from: GLenum, alpha_kept: GLenum) {
+        let (from, kept) = if self.gfx.drawing_layer() { (GL_ONE, GL_ONE_MINUS_SRC_ALPHA) } else { (alpha_from, alpha_kept) };
+        unsafe {
+            glEnable(GL_BLEND);
+            glBlendFuncSeparate(GL_ONE, GL_ONE_MINUS_SRC_ALPHA, from, kept);
+        }
+    }
+
+    pub fn veil(&self) {
+        if !self.gfx.drawing_layer() {
+            self.copy_whole(self.veil_backdrop, 1.0, 1.0, 0.0, 0.0);
+        }
+    }
+
+    pub fn clear_alpha(&self) -> f32 {
+        if self.gfx.drawing_layer() { 0.0 } else { 1.0 }
     }
 
     pub fn spinner(&self, x: f32, y: f32, size: f32, width: f32, now: u32) {
@@ -321,7 +362,12 @@ impl Draw {
     }
 
     pub fn glass(&self, g: &Glass) {
+        self.glass_bent(g, 0.5, 1.0);
+    }
+
+    pub fn glass_bent(&self, g: &Glass, depth: f32, bend: f32) {
         let p = &self.p.glass;
+        p.set2(c"u_depth", depth, bend);
         p.bind(0, c"u_glass", self.glass_backdrop.tex);
         p.set4(c"u_box", g.x, g.y, g.w, g.h);
         let blur = if self.see_through { 0.0 } else if self.liquid { 1.0 } else { g.blur };
@@ -334,8 +380,57 @@ impl Draw {
         let [lx, ly] = self.light();
         p.set4(c"u_light", lx, ly, self.look.specular, self.look.button_colour_rims);
         p.set2(c"u_side", self.look.side_width, self.look.side_bend);
-        let margin = 40.0;
-        self.gfx.quad(p, g.x - margin, g.y - margin, g.w + 2.0 * margin, g.h + 2.0 * margin);
+        self.gfx.quad(p, g.x - GLASS_SHADOW_SIDE, g.y - GLASS_SHADOW_ABOVE, g.w + 2.0 * GLASS_SHADOW_SIDE, g.h + GLASS_SHADOW_ABOVE + GLASS_SHADOW_BELOW);
+    }
+
+    pub fn liquid_glass(&self, shapes: &[Shape], drops: &[Drop], merge: f32, list_merge: f32) {
+        let shown: Vec<&Shape> = shapes.iter().filter(|s| s.alpha > 0.004 && s.hw > 0.5 && s.hh > 0.5).take(shaders::LIQUID_SHAPES).collect();
+        if shown.is_empty() {
+            return;
+        }
+        let mut boxes = [[0.0f32; 4]; shaders::LIQUID_SHAPES];
+        let mut drop = [[0.0f32; 4]; shaders::LIQUID_SHAPES];
+        let mut kind = [[0.0f32; 4]; shaders::LIQUID_SHAPES];
+        let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+        for (i, s) in shown.iter().enumerate() {
+            boxes[i] = [s.cx, s.cy, s.hw, s.hh];
+            drop[i] = [s.tail.0, s.tail.1.max(0.0), s.swell.0, s.swell.1.max(0.0)];
+            kind[i] = [s.focus.clamp(0.0, 1.0), s.alpha.clamp(0.0, 1.0), if s.list { 1.0 } else { 0.0 }, s.radius];
+            let reach = 2.2 * s.tail.1.max(0.0) + 1.3 * s.swell.1.max(0.0);
+            x0 = x0.min(s.cx - s.hw - reach);
+            x1 = x1.max(s.cx + s.hw + reach);
+            y0 = y0.min(s.cy - s.hh - reach);
+            y1 = y1.max(s.cy + s.hh + reach);
+        }
+        let mut blobs = [[0.0f32; 4]; 2];
+        for (i, b) in drops.iter().take(2).enumerate() {
+            blobs[i] = [b.x, b.y, b.r.max(0.0), 0.0];
+            if b.r > 0.05 {
+                x0 = x0.min(b.x - b.r);
+                x1 = x1.max(b.x + b.r);
+                y0 = y0.min(b.y - b.r);
+                y1 = y1.max(b.y + b.r);
+            }
+        }
+        let p = &self.p.liquid;
+        p.bind(0, c"u_glass", self.glass_backdrop.tex);
+        p.set4v(c"u_box", &boxes);
+        p.set4v(c"u_drop", &drop);
+        p.set4v(c"u_kind", &kind);
+        p.set4v(c"u_blob", &blobs);
+        p.set1(c"u_count", shown.len() as f32);
+        p.set4(c"u_join", merge.max(0.5), list_merge.max(0.5), self.look.cc_point, 0.0);
+        let full = if self.see_through { -1.0 } else if self.liquid { 1.0 } else { 0.0 };
+        p.set4(c"u_look", 0.0, full, self.look.sheen, self.look.rim_light);
+        p.set3(c"u_tone", [self.look.saturate, self.look.brighten, self.look.tint]);
+        p.set1(c"u_shadow_strength", self.look.glass_shadow);
+        p.set3(c"u_bend", [self.bend(), self.look.fringe, self.look.bezel]);
+        p.set4(c"u_shape", self.look.edge_shape, self.magnify(), self.look.frost, self.look.glow);
+        let [lx, ly] = self.light();
+        p.set4(c"u_light", lx, ly, self.look.specular, self.look.button_colour_rims);
+        p.set2(c"u_side", self.look.side_width, self.look.side_bend);
+        let margin = 30.0;
+        self.gfx.quad(p, x0 - margin, y0 - margin, x1 - x0 + 2.0 * margin, y1 - y0 + 2.0 * margin);
     }
 
     pub fn keep(&mut self, key: &str, picture: Tex) {
@@ -375,6 +470,14 @@ impl Draw {
         self.p.picture.set4(c"u_box", x, y, w, h);
         self.p.picture.set1(c"u_alpha", alpha);
         self.gfx.quad(&self.p.picture, x, y, w, h);
+    }
+
+    pub fn picture_part(&self, picture: Tex, from: [f32; 4], to: [f32; 4], alpha: f32) {
+        let (kx, ky) = (to[2] / from[2], to[3] / from[3]);
+        self.p.picture.bind(0, c"u_tex", picture.tex);
+        self.p.picture.set4(c"u_box", to[0] - from[0] * kx, to[1] - from[1] * ky, DESIGN_W * kx, DESIGN_H * ky);
+        self.p.picture.set1(c"u_alpha", alpha);
+        self.gfx.quad(&self.p.picture, to[0], to[1], to[2], to[3]);
     }
 
     pub fn blurred(&self, from: Tex, halvings: i32, passes: i32, reach: f32, mul: f32) -> Tex {

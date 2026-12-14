@@ -35,8 +35,38 @@ seen unless something looks wrong.
 
 Add new items here, with the branch and what to check. Delete an item once Sam has seen it work.
 
+- [ ] Liquid top buttons and Control Center (2026-11-28, branch `native`, on the TV; tuned in the Motion Lab artifact). Left and
+      Right drag a drop between the top buttons; OK or Down on Control Center drips the panel out of its button, and Back pinches it
+      back in with the label fading up after. Check: Sound, Picture, Clock and Sleep lists pour out of their button and back, smoothly, and
+      take keys at once (a merged-glass version lagged and was dropped; each row is its own glass now), the buttons and rows look
+      glassier (`cc_glass_depth`, `cc_glass_bend`), and Inputs opens from its button. Timings are `cc_*` look values.
+
+- [ ] Home row and full page tiles move like the Motion Lab (2026-11-28, branch `native`, on the TV; `docs/plans/liquid-motion.md`).
+      Focus springs onto a tile, which stretches back toward the last one, pressing past a row's end pulls the row, and OK squashes
+      the tile. Check: it feels right on the bar and on the full page. Timings are `row_*` look values.
+
+- [ ] Messages drop in at the top (2026-11-28, branch `native`, on the TV, 60 frames a second;
+      `docs/plans/liquid-motion.md`). A bead falls from the top edge, lands between the clock and the top buttons and spreads into
+      the message, which stays 4 s, draws back into the bead and lifts off the top. A second message waits for the first to leave.
+      Check: it keeps up on the TV, the words read well on the glass, and over the Guide and Settings it still looks right.
+      Timings are `msg_*` look values.
+
+- [ ] Settings and the Guide arrive row by row (2026-11-28, branch `native`, on the TV). The blurred backdrop fades in over Home
+      in 200 ms. The header, side card and each row rise 28 px into place one after another on a spring, 30 ms apart (closer on long
+      lists, so the last lands by about 520 ms), stretched a little tall as they rise and squashed as they overshoot and settle. Back
+      fades the whole screen out and drops it 16 px in 200 ms. Keys work from the first frame. The Guide from Home stays hidden until
+      it knows the tuned channel (at most 500 ms), so it no longer shows channel 1 first. The Guide over Live TV is unchanged.
+      Check: it feels quick, not slow, and keeps up. Timings are `screen_*`, `arrive_*` and `guide_wait_ms` look values.
+
+- [ ] Folders grow out of their tile (2026-11-28, branch `native`, not yet on the TV; the Motion Lab's proposed folder motion,
+      untuned, and unchecked because Sam has no folders). The panel widens before it grows tall, the apps inside arrive one after
+      another, and Back shrinks it back into the tile. Plain glass, no liquid. Timings are `folder_*` look values.
+
 - [ ] Lumen Overlay's Dock, Home over the screensaver, and the overlay doing the Guide, gear and screensaver (2026-11-27, branch
       `native`, on the TV; `docs/plans/one-overlay.md`, Verify). The old Guide, Quick Settings and Screensaver apps are uninstalled.
+
+- [ ] Screensaver Left and Right (2026-11-28, branch `native`, not built yet). Left goes back one photo, Right returns to the one it came
+      from, and the timer after Left moves forward to it. Check that Left reaches the screensaver in LG's slot too, not only over an app.
 
 - [ ] Native screensaver in LG's place (2026-11-24, branch `native-saver`, mounted by hand on the TV until the next reboot;
       `docs/plans/native-saver.md`). Check after each run that Hyperion still gets the live capture (the Hyperion item there).

@@ -7,13 +7,17 @@ mod compose;
 #[cfg(feature = "dev")]
 mod control;
 mod control_center;
+mod curtain;
 mod dock;
 mod draw;
 mod ffi;
+mod folder;
 mod gfx;
 mod guide;
 mod home;
 mod lab;
+mod liquid;
+mod message;
 mod live;
 mod livetv;
 mod inputs;
@@ -32,6 +36,7 @@ mod side_apps;
 mod shaders;
 mod store;
 mod text;
+mod tile_motion;
 mod tvcontrols;
 mod thumbs;
 mod util;
@@ -108,6 +113,7 @@ pub struct App {
     saver_at: Option<u32>,
     alone: bool,
     guide: Option<guide::Guide>,
+    curtain: Option<curtain::Curtain>,
     live: live::Live,
     over_live_tv: bool,
     side: Option<side_apps::Side>,
@@ -134,6 +140,7 @@ pub struct App {
     preview: preview::Preview,
     placed_video: Option<[i32; 4]>,
     hold_fired: bool,
+    frames: std::collections::VecDeque<(u32, f32)>,
     shown_once: bool,
     hidden: bool,
     redraw: bool,
@@ -564,8 +571,12 @@ impl App {
             ClockFormat::TwentyFour => "24h",
             ClockFormat::FollowTv => "auto",
         };
+        let now = ticks();
+        let pill = if kind == control_center::Kind::Controls { 0 } else { 2 };
+        let wait = self.home.drip(pill, &self.draw.look, now);
+        let origin_x = home::pill_left(pill) + home::PILL / 2.0;
         let sound = control_center::SoundConfig::from_settings(&self.settings);
-        self.panel = Some(control_center::ControlCenter::new(kind, clock, sound, ticks()));
+        self.panel = Some(control_center::ControlCenter::new(kind, clock, sound, &self.draw.look, wait, origin_x, now));
         self.redraw = true;
     }
 
@@ -575,8 +586,37 @@ impl App {
         let mut screen = settings_screen::SettingsScreen::new(config, listed, ticks());
         screen.online = self.fetch_wallpapers;
         screen.channels = self.live.channels.iter().map(|c| settings_screen::ChannelTile { id: c.id.clone(), number: c.number.clone(), name: c.name.clone(), logo: c.logo_path.as_ref().and_then(|p| self.live.logos.get(p)).cloned() }).collect();
+        if !self.settings.reduce_motion {
+            screen.skip_enter();
+        }
         self.screen = Some(screen);
+        self.raise_curtain(None);
         self.redraw = true;
+    }
+
+    fn raise_curtain(&mut self, wait_ms: Option<f32>) {
+        if !self.settings.reduce_motion {
+            self.curtain = Some(curtain::Curtain::opening(self.curtain.take(), wait_ms, &self.draw.look, ticks()));
+        }
+    }
+
+    fn lower_curtain(&mut self, leaving: curtain::Leaving) {
+        if !self.settings.reduce_motion {
+            self.curtain = Some(curtain::Curtain::closing(self.curtain.take(), leaving, &self.draw.look, ticks()));
+        }
+    }
+
+    fn curtain_ready(&mut self) {
+        if let Some(c) = self.curtain.as_mut().filter(|c| c.leaving.is_none()) {
+            c.ready(&self.draw.look, ticks());
+        }
+        self.redraw = true;
+    }
+
+    fn close_settings(&mut self) {
+        if let Some(screen) = self.screen.take() {
+            self.lower_curtain(curtain::Leaving::Settings(Box::new(screen)));
+        }
     }
 
     fn restore_settings(&mut self) {
@@ -601,7 +641,7 @@ impl App {
         self.redraw = true;
         match screen.key(&self.draw, key, ticks()) {
             settings_screen::Outcome::Stay => {}
-            settings_screen::Outcome::Close => self.screen = None,
+            settings_screen::Outcome::Close => self.close_settings(),
             settings_screen::Outcome::Setting(name, value) => self.settings_changed(vec![(name, value)]),
             settings_screen::Outcome::Settings(changes) => self.settings_changed(changes),
             settings_screen::Outcome::Restore => self.restore_settings(),
@@ -1275,29 +1315,82 @@ impl App {
             }
             return;
         }
+        let covered = self.guide.is_some() || self.screen.is_some();
+        if covered && self.curtain.as_ref().is_some_and(|c| c.leaving.is_some()) {
+            self.curtain.take().map(|c| c.free(&self.draw));
+        }
+        if covered && self.curtain.is_none() {
+            self.draw_cover(now);
+            return self.home.toast_over(&mut self.draw, now);
+        }
+        if !covered && self.curtain.as_ref().is_some_and(|c| c.leaving.is_none()) {
+            self.curtain.take().map(|c| c.free(&self.draw));
+        }
+        self.draw_home(now);
+        self.draw_curtain(now);
+    }
+
+    fn draw_cover(&mut self, now: u32) {
         if let Some(guide) = self.guide.as_mut() {
-            self.draw.pictures.next_frame();
-            self.draw.gfx.into_screen();
-            unsafe {
-                glClearColor(0.0, 0.0, 0.0, if self.over_live_tv { 0.0 } else { 1.0 });
-                glClear(GL_COLOR_BUFFER_BIT);
-                glDisable(GL_BLEND);
-            }
-            guide.draw(&mut self.draw, now, &self.live, self.home.unix_now, self.home.twenty_four_hour);
-            return self.home.toast_over(&mut self.draw, now);
+            Self::draw_guide(&mut self.draw, guide, self.over_live_tv, &self.live, &self.home, now);
+        } else if let Some(screen) = self.screen.as_mut() {
+            Self::draw_settings(&mut self.draw, screen, now);
         }
-        if let Some(screen) = self.screen.as_mut() {
-            self.draw.pictures.next_frame();
-            self.draw.gfx.into_screen();
-            unsafe {
-                glClearColor(0.0, 0.0, 0.0, 1.0);
-                glClear(GL_COLOR_BUFFER_BIT);
-                glDisable(GL_BLEND);
-            }
-            screen.draw(&mut self.draw, now);
-            self.draw.pictures.next_frame();
-            return self.home.toast_over(&mut self.draw, now);
+    }
+
+    fn draw_guide(d: &mut Draw, guide: &mut guide::Guide, over_live_tv: bool, live: &live::Live, home: &Home, now: u32) {
+        d.pictures.next_frame();
+        d.gfx.into_screen();
+        unsafe {
+            glClearColor(0.0, 0.0, 0.0, if over_live_tv { 0.0 } else { d.clear_alpha() });
+            glClear(GL_COLOR_BUFFER_BIT);
+            glDisable(GL_BLEND);
         }
+        guide.draw(d, now, live, home.unix_now, home.twenty_four_hour);
+    }
+
+    fn draw_settings(d: &mut Draw, screen: &mut settings_screen::SettingsScreen, now: u32) {
+        d.pictures.next_frame();
+        d.gfx.into_screen();
+        unsafe {
+            glClearColor(0.0, 0.0, 0.0, d.clear_alpha());
+            glClear(GL_COLOR_BUFFER_BIT);
+            glDisable(GL_BLEND);
+        }
+        screen.draw(d, now);
+        d.pictures.next_frame();
+    }
+
+    fn draw_curtain(&mut self, now: u32) {
+        let Some(mut c) = self.curtain.take() else { return };
+        c.tick(&self.draw.look, now);
+        if c.shown(now) > 0.0 && c.needs_drawing() {
+            let layer = c.layer(&self.draw);
+            self.draw.gfx.screen_is(Some(layer));
+            match c.leaving.as_mut() {
+                Some(curtain::Leaving::Guide(guide)) => Self::draw_guide(&mut self.draw, guide, false, &self.live, &self.home, now),
+                Some(curtain::Leaving::Settings(screen)) => Self::draw_settings(&mut self.draw, screen, now),
+                None => self.draw_cover(now),
+            }
+            self.draw.gfx.screen_is(None);
+        }
+        if c.shown(now) > 0.0 {
+            let bands = match (&c.leaving, self.guide.as_ref(), self.screen.as_mut()) {
+                (None, Some(guide), _) => guide.bands(&self.live),
+                (None, None, Some(screen)) => screen.bands(),
+                _ => Vec::new(),
+            };
+            c.show(&self.draw, &bands, now);
+            self.home.toast_over(&mut self.draw, now);
+        }
+        if c.done(&self.draw.look, now) {
+            c.free(&self.draw);
+        } else {
+            self.curtain = Some(c);
+        }
+    }
+
+    fn draw_home(&mut self, now: u32) {
         self.lab_tick(now);
         self.home.panel_open = self.panel.as_ref().is_some_and(|p| !p.closing());
         self.home.draw(&mut self.draw, now);
@@ -1318,8 +1411,11 @@ impl App {
         if let Some(moving) = self.saver_moving(now) {
             return moving;
         }
+        if self.curtain.as_ref().is_some_and(|c| !c.done(&self.draw.look, now)) {
+            return true;
+        }
         if let Some(guide) = &self.guide {
-            return guide.moving(now) || self.home.toast_showing(now);
+            return guide.moving(now) || self.home.toast_showing();
         }
         if self.side == Some(side_apps::Side::Dock) {
             return self.home.moving(now);
@@ -1328,10 +1424,10 @@ impl App {
             return self.panel.as_ref().is_some_and(|p| p.moving(now)) || self.home.toast_showing(now);
         }
         if let Some(screen) = &self.screen {
-            return screen.moving(now) || self.home.toast_showing(now);
+            return screen.moving(now) || self.home.toast_showing();
         }
         if let Some(lab) = &self.lab {
-            return lab.moving() || self.home.moving(now) || self.home.toast_showing(now);
+            return lab.moving() || self.home.moving(now) || self.home.toast_showing();
         }
         self.home.moving(now) || self.panel.as_ref().is_some_and(|p| p.moving(now))
     }
@@ -1358,6 +1454,16 @@ impl App {
                 (None, None) => self.home.where_now(),
             }),
             "stats" => said(&answer, self.stats()),
+            "toast" => {
+                let text = line.splitn(2, ' ').nth(1).unwrap_or("").to_string();
+                self.home.toast(&text, false, ticks());
+                self.redraw = true;
+                said(&answer, json!({"shown": text}));
+            }
+            "frames" => {
+                let shown: Vec<Value> = self.frames.drain(..).map(|(at, ms)| json!([at, (ms * 10.0).round() / 10.0])).collect();
+                said(&answer, json!({"now": ticks(), "frames": shown}))
+            }
             "get" => said(&answer, Look::names().iter().map(|name| (name.to_string(), json!(self.draw.look.get(name)))).collect::<serde_json::Map<_, _>>().into()),
             "set" | "reset" => {
                 let taken = if verb == "reset" {
@@ -1609,6 +1715,7 @@ fn run() -> i32 {
         saver_at: None,
         alone,
         guide: None,
+        curtain: None,
         live: live::Live::new(),
         over_live_tv,
         side,
@@ -1635,6 +1742,7 @@ fn run() -> i32 {
         preview: preview::Preview::new(),
         placed_video: None,
         hold_fired: false,
+        frames: std::collections::VecDeque::new(),
         shown_once: false,
         hidden: false,
         redraw: true,
@@ -1778,6 +1886,10 @@ fn run() -> i32 {
         let draw_ms = (unsafe { SDL_GetPerformanceCounter() } - draw_from) as f64 * per_ms;
         unsafe { SDL_GL_SwapWindow(app.window) }
         app.home.frame_shown(ticks(), draw_ms);
+        if app.frames.len() >= 600 {
+            app.frames.pop_front();
+        }
+        app.frames.push_back((ticks(), draw_ms as f32));
         app.dock_exit_after_frame();
         if let Some(lab) = app.lab.as_mut() {
             lab.frame_shown(ticks(), draw_ms);

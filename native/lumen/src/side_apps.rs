@@ -160,7 +160,7 @@ impl App {
                 let glass = QUICK_GLASS_RGB.iter().chain(&[255]).copied().cycle().take(4 * 4 * 4).collect::<Vec<u8>>();
                 self.draw.glass_backdrop = self.draw.gfx.upload_rgba(&glass, 4, 4);
                 let sound = crate::control_center::SoundConfig::from_settings(&self.settings);
-                self.panel = Some(ControlCenter::quick(sound, ticks()));
+                self.panel = Some(ControlCenter::quick(sound, &self.draw.look, ticks()));
             }
             Side::Dock => self.open_dock(parameters["app"].as_str()),
         }
