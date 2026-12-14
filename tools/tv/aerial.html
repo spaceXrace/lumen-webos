@@ -87,17 +87,23 @@
     align-items: center;
     gap: 12px;
     margin-bottom: 22px;
-    padding: 11px 22px;
+    padding: 13px 28px;
     border-radius: 999px;
-    background: rgba(0, 0, 0, 0.30);
-    border: 1px solid rgba(255, 255, 255, 0.22);
+    background: linear-gradient(155deg, rgba(255, 255, 255, 0.22) 0%, rgba(255, 255, 255, 0.08) 46%, rgba(255, 255, 255, 0.14) 100%);
+    -webkit-backdrop-filter: blur(24px) saturate(180%);
+    backdrop-filter: blur(24px) saturate(180%);
+    border: 1px solid rgba(255, 255, 255, 0.30);
+    box-shadow:
+      inset 0 1px 1.5px rgba(255, 255, 255, 0.55),
+      inset 0 -1px 1px rgba(255, 255, 255, 0.16),
+      0 10px 30px rgba(0, 0, 0, 0.38);
     font-family: "RobotoRegular", "Roboto", -apple-system, sans-serif;
     font-size: 24px;
     font-weight: 400;
     letter-spacing: -0.005em;
     color: #ffffff;
     width: fit-content;
-    text-shadow: 0 2px 12px rgba(0, 0, 0, 0.5);
+    text-shadow: 0 1px 10px rgba(0, 0, 0, 0.35);
   }
   #nosignal-badge.show { display: inline-flex; }
   #nosignal-dot {
@@ -429,11 +435,11 @@
     }
   }, 1000);
 
-  function closeNow() {
+  function closeNow(returnToInput) {
     if (closing) return;
     closing = true;
     try { video.pause(); video.removeAttribute("src"); video.load(); } catch (e) {}
-    if (noSignalMode && returnHdmi && myAppId() === "com.samrenfrew.lumen.nosignal") {
+    if (returnToInput && noSignalMode && returnHdmi && myAppId() === "com.samrenfrew.lumen.nosignal") {
       luna("luna://com.webos.applicationManager/launch", { id: returnHdmi }, function () {
         try { window.close(); } catch (e) {}
       });
@@ -443,24 +449,28 @@
     try { window.close(); } catch (e) {}
   }
 
-  document.addEventListener("keydown", function () {
+  document.addEventListener("keydown", function (e) {
     if (Date.now() - startedAt < 1500) return;
-    closeNow();
+    var kc = e ? (e.keyCode || e.which || 0) : 0;
+    // Never fight Home / Menu / Guide / Settings / Input / Volume keys by relaunching HDMI
+    var systemKey = (kc === 773 || kc === 457 || kc === 458 || kc === 139 || kc === 362 || kc === 787 || kc === 447 || kc === 448 || kc === 449);
+    closeNow(!systemKey);
   });
   document.addEventListener("mousedown", function () {
     if (Date.now() - startedAt < 1500) return;
-    closeNow();
+    closeNow(true);
   });
   document.addEventListener("visibilitychange", function () {
     if (!document.hidden) {
       wasVisible = true;
       return;
     }
-    if (wasVisible && Date.now() - startedAt > 1500) closeNow();
+    // Another app (Home, Dock, Settings, etc.) took foreground — just close cleanly without relaunching HDMI
+    if (wasVisible && Date.now() - startedAt > 1500) closeNow(false);
   });
   document.addEventListener("webOSRelaunch", function (e) {
     if (e && e.detail && e.detail.close) {
-      closeNow();
+      closeNow(false);
       return;
     }
     if (e && e.detail && e.detail.nosignal !== undefined) {

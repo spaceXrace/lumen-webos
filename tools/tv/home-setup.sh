@@ -56,7 +56,11 @@ LGSAVER=com.webos.app.screensaver
 LGSAVER_DIR="${LGSAVER_DIR:-/usr/palm/applications/$LGSAVER}"
 OVERLAY=com.samrenfrew.lumen.native.overlay
 OLD_SIDE="com.samrenfrew.lumen.native.guide com.samrenfrew.lumen.native.quick com.samrenfrew.lumen.native.saver"
-OVERLAY_FEATURES="guide quick saver dock"
+OVERLAY_FEATURES="guide quick saver dock banner"
+INPUT_BANNER_SRC="/usr/palm/applications/com.webos.app.inputcommon/qml/UserInterfaceLayer/Containers/MainViewLayer/InputBanner/InputBanner.qml"
+INPUT_BANNER_COPY="$HH/input-banner/InputBanner.qml"
+INPUT_BANNER_STOCK="$HH/input-banner/InputBanner.stock.qml"
+INPUT_BANNER_OLD="/usr/palm/applications/com.webos.app.inputcommon/qml/Interfaces/InputBannerInterfaces/InputBannerController.qml"
 SAVER=com.samrenfrew.lumen.native.saver   # or Lumen Overlay when installed, which is the screensaver when launched with no mode
 SAVER_MAIN=lumen-saver
 [ -d "$APPS/com.samrenfrew.lumen.native.overlay" ] && SAVER=com.samrenfrew.lumen.native.overlay && SAVER_MAIN=lumen-overlay
@@ -576,6 +580,7 @@ do_guard () {
       ours && { rm -f "$OVERRIDE" "$OVR_SUM" "$STOCK_SUM"; sync; log "guard: power-on copy removed"; }
       { [ -f "$TAKEOVER" ] || mounted; } && native_off
       { [ -f "$SAVER_FLAG" ] || saver_mounted; } && saver_off
+      input_banner_mounted && input_banner_off
       return 0
     fi
   fi
@@ -620,6 +625,11 @@ do_guard () {
   fi
   if [ -f "$BT_RECONNECT_FLAG" ]; then clear_bt_last_soundout; fi
   if [ -f "$UNFUCK_MUTE_FLAG" ] || [ -f "$REMOTE_BINDS" ]; then sync_remote_binds >/dev/null 2>&1; fi
+  if installed "$OVERLAY" && [ ! -f "$HH/overlay-banner-off" ]; then
+    input_banner_on >/dev/null 2>&1 || log "guard: input banner mount could not be put back"
+  elif input_banner_mounted; then
+    input_banner_off >/dev/null 2>&1
+  fi
 }
 
 web_named () { case " $WEB " in *" $1 "*) [ -n "$1" ] ;; *) false ;; esac; }
@@ -661,12 +671,224 @@ retire_side () {
   say "retire-side: the old Lumen Guide, Quick Settings and Screensaver are uninstalled; Lumen Overlay does all three"
 }
 
+input_banner_mounted () {
+  [ -f "$INPUT_BANNER_COPY" ] && [ -f "$INPUT_BANNER_SRC" ] && [ "$(stat -c %d:%i "$INPUT_BANNER_SRC" 2>/dev/null)" = "$(stat -c %d:%i "$INPUT_BANNER_COPY" 2>/dev/null)" ]
+}
+
+input_banner_write () {
+  INPUT_BANNER_CHANGED=0
+  mkdir -p "$(dirname "$INPUT_BANNER_COPY")" || return 1
+  if [ ! -f "$INPUT_BANNER_STOCK" ]; then
+    if input_banner_mounted; then
+      say "input-banner: no stock copy to build from while the banner is mounted"
+      return 1
+    fi
+    cp -f "$INPUT_BANNER_SRC" "$INPUT_BANNER_STOCK" || return 1
+    chmod 644 "$INPUT_BANNER_STOCK" 2>/dev/null
+  fi
+  if command -v python3 >/dev/null 2>&1; then
+    python3 - "$INPUT_BANNER_STOCK" "$INPUT_BANNER_COPY.tmp" <<'PY' 2>>"$LOG"
+import re, sys
+src, dst = sys.argv[1], sys.argv[2]
+s = open(src, encoding='utf-8').read()
+anchor = 'property var lastFocusButton: null'
+idx = s.find(anchor)
+if idx < 0:
+    sys.stderr.write('input-banner: lastFocusButton anchor not found\n')
+    sys.exit(1)
+line_start = s.rfind('\n', 0, idx) + 1
+ind = re.match(r'[ \t]*', s[line_start:idx]).group(0)
+block = '\n'.join([
+    ind + 'opacity: (!interfaces[C.NAME_INBANNER] || interfaces[C.NAME_INBANNER].isLaunchingBanner || !interfaces[C.NAME_INBANNER].isViewVisible) ? 0 : 1',
+    ind + 'Component.onCompleted: lumenReplaceBanner()',
+    ind + 'Connections {',
+    ind + '    target: interfaces[C.NAME_INBANNER]',
+    ind + '    onIsLaunchingBannerChanged: lumenReplaceBanner();',
+    ind + '    onIsViewVisibleChanged: lumenReplaceBanner();',
+    ind + '}',
+    ind + 'Timer {',
+    ind + '    id: lumenHideTimer',
+    ind + '    interval: 0',
+    ind + '    repeat: false',
+    ind + '    onTriggered: {',
+    ind + '        let b = interfaces[C.NAME_INBANNER];',
+    ind + '        if (b && b.isLaunchingBanner) {',
+    ind + '            b.hide();',
+    ind + '        }',
+    ind + '    }',
+    ind + '}',
+    ind + 'function lumenReplaceBanner () {',
+    ind + '    let b = interfaces[C.NAME_INBANNER];',
+    ind + '    if (!b || !b.isLaunchingBanner || !b.isViewVisible) {',
+    ind + '        return;',
+    ind + '    }',
+    ind + '    if (!lumenHideTimer.running) {',
+    ind + '        let ext = interfaces[C.NAME_EXTDEVCTRL];',
+    ind + '        let label = (ext && ext._inputLabel) ? ext._inputLabel : "";',
+    ind + '        let dev = (ext && ext.getDeviceName) ? ext.getDeviceName() : "";',
+    ind + '        let text = (label && label !== "") ? label : dev;',
+    ind + '        if (text && text !== "" && interfaces[C.NAME_COMMON]) {',
+    ind + '            interfaces[C.NAME_COMMON].launchApp({',
+    ind + '                "id": "com.samrenfrew.lumen.native.overlay",',
+    ind + '                "params": {',
+    ind + '                    "mode": "banner",',
+    ind + '                    "label": text,',
+    ind + '                    "appId": systemProperties.appId',
+    ind + '                }',
+    ind + '            });',
+    ind + '        }',
+    ind + '        lumenHideTimer.restart();',
+    ind + '    }',
+    ind + '}',
+])
+line_end = s.find('\n', idx)
+if line_end < 0:
+    line_end = len(s)
+s = s[:line_end] + '\n' + block + s[line_end:]
+m = re.search(r'onVisibleChanged[ \t]*:[ \t]*\{', s)
+if not m:
+    sys.stderr.write('input-banner: onVisibleChanged anchor not found\n')
+    sys.exit(1)
+line_start = s.rfind('\n', 0, m.start()) + 1
+ind = re.match(r'[ \t]*', s[line_start:m.start()]).group(0)
+s = s[:m.end()] + '\n' + ind + '    if (visible) { lumenReplaceBanner(); }' + s[m.end():]
+with open(dst, 'w', encoding='utf-8') as f:
+    f.write(s)
+PY
+  elif command -v node >/dev/null 2>&1; then
+    node - "$INPUT_BANNER_STOCK" "$INPUT_BANNER_COPY.tmp" <<'JS' 2>>"$LOG"
+const fs = require('fs');
+const [src, dst] = process.argv.slice(2);
+let s = fs.readFileSync(src, 'utf8');
+const anchor = 'property var lastFocusButton: null';
+let idx = s.indexOf(anchor);
+if (idx < 0) { console.error('input-banner: lastFocusButton anchor not found'); process.exit(1); }
+let lineStart = s.lastIndexOf('\n', idx - 1) + 1;
+let ind = (s.slice(lineStart, idx).match(/^[ \t]*/) || [''])[0];
+let block = [
+  'opacity: (!interfaces[C.NAME_INBANNER] || interfaces[C.NAME_INBANNER].isLaunchingBanner || !interfaces[C.NAME_INBANNER].isViewVisible) ? 0 : 1',
+  'Component.onCompleted: lumenReplaceBanner()',
+  'Connections {',
+  '    target: interfaces[C.NAME_INBANNER]',
+  '    onIsLaunchingBannerChanged: lumenReplaceBanner();',
+  '    onIsViewVisibleChanged: lumenReplaceBanner();',
+  '}',
+  'Timer {',
+  '    id: lumenHideTimer',
+  '    interval: 0',
+  '    repeat: false',
+  '    onTriggered: {',
+  '        let b = interfaces[C.NAME_INBANNER];',
+  '        if (b && b.isLaunchingBanner) {',
+  '            b.hide();',
+  '        }',
+  '    }',
+  '}',
+  'function lumenReplaceBanner () {',
+  '    let b = interfaces[C.NAME_INBANNER];',
+  '    if (!b || !b.isLaunchingBanner || !b.isViewVisible) {',
+  '        return;',
+  '    }',
+  '    if (!lumenHideTimer.running) {',
+  '        let ext = interfaces[C.NAME_EXTDEVCTRL];',
+  '        let label = (ext && ext._inputLabel) ? ext._inputLabel : "";',
+  '        let dev = (ext && ext.getDeviceName) ? ext.getDeviceName() : "";',
+  '        let text = (label && label !== "") ? label : dev;',
+  '        if (text && text !== "" && interfaces[C.NAME_COMMON]) {',
+  '            interfaces[C.NAME_COMMON].launchApp({',
+  '                "id": "com.samrenfrew.lumen.native.overlay",',
+  '                "params": {',
+  '                    "mode": "banner",',
+  '                    "label": text,',
+  '                    "appId": systemProperties.appId',
+  '                }',
+  '            });',
+  '        }',
+  '        lumenHideTimer.restart();',
+  '    }',
+  '}',
+].map(l => ind + l).join('\n');
+let lineEnd = s.indexOf('\n', idx);
+if (lineEnd < 0) lineEnd = s.length;
+s = s.slice(0, lineEnd) + '\n' + block + s.slice(lineEnd);
+let m = /onVisibleChanged[ \t]*:[ \t]*\{/.exec(s);
+if (!m) { console.error('input-banner: onVisibleChanged anchor not found'); process.exit(1); }
+lineStart = s.lastIndexOf('\n', m.index - 1) + 1;
+ind = (s.slice(lineStart, m.index).match(/^[ \t]*/) || [''])[0];
+s = s.slice(0, m.index + m[0].length) + '\n' + ind + '    if (visible) { lumenReplaceBanner(); }' + s.slice(m.index + m[0].length);
+fs.writeFileSync(dst, s);
+JS
+  else
+    say "input-banner: failed (no python3 or node)"
+    return 1
+  fi
+  [ -f "$INPUT_BANNER_COPY.tmp" ] || return 1
+  chmod 644 "$INPUT_BANNER_COPY.tmp"
+  if [ -f "$INPUT_BANNER_COPY" ] && cmp -s "$INPUT_BANNER_COPY.tmp" "$INPUT_BANNER_COPY"; then
+    rm -f "$INPUT_BANNER_COPY.tmp"
+    INPUT_BANNER_CHANGED=0
+    return 0
+  fi
+  if input_banner_mounted; then
+    cat "$INPUT_BANNER_COPY.tmp" > "$INPUT_BANNER_COPY"
+    rm -f "$INPUT_BANNER_COPY.tmp"
+  else
+    mv -f "$INPUT_BANNER_COPY.tmp" "$INPUT_BANNER_COPY"
+  fi
+  INPUT_BANNER_CHANGED=1
+}
+
+input_banner_reload_bg () {
+  fg=$($LUNA -n 1 luna://com.webos.applicationManager/getForegroundAppInfo '{}' 2>/dev/null | sed -n 's/.*"appId":"\([^"]*\)".*/\1/p')
+  for id in com.webos.app.hdmi1 com.webos.app.hdmi2 com.webos.app.hdmi3 com.webos.app.hdmi4 com.webos.app.externalinput.av1 com.webos.app.externalinput.av2 com.webos.app.externalinput.component; do
+    [ "$fg" = "$id" ] && continue
+    $LUNA -n 1 luna://com.webos.applicationManager/closeByAppId "{\"id\":\"$id\"}" >/dev/null 2>&1
+  done
+}
+
+input_banner_on () {
+  if mount | grep -qF "$INPUT_BANNER_OLD"; then
+    umount "$INPUT_BANNER_OLD" 2>/dev/null || umount -l "$INPUT_BANNER_OLD" 2>/dev/null || true
+  fi
+  [ -f "$INPUT_BANNER_SRC" ] || { say "input-banner: no $INPUT_BANNER_SRC on this TV"; return 1; }
+  installed "$OVERLAY" || { say "input-banner: Lumen Overlay is not installed"; return 1; }
+  was_mounted=0; input_banner_mounted && was_mounted=1
+  input_banner_write || { say "input-banner: could not write banner"; return 1; }
+  if [ "$was_mounted" = 0 ]; then
+    mount --bind "$INPUT_BANNER_COPY" "$INPUT_BANNER_SRC" || { say "input-banner: mount failed"; return 1; }
+  fi
+  if [ "$was_mounted" = 0 ] || [ "${INPUT_BANNER_CHANGED:-0}" = 1 ]; then
+    input_banner_reload_bg
+  fi
+  say "input-banner: on"
+}
+
+input_banner_off () {
+  was_mounted=0
+  if input_banner_mounted; then
+    umount "$INPUT_BANNER_SRC" 2>/dev/null || umount -l "$INPUT_BANNER_SRC" 2>/dev/null
+    was_mounted=1
+  fi
+  if mount | grep -qF "$INPUT_BANNER_OLD"; then
+    umount "$INPUT_BANNER_OLD" 2>/dev/null || umount -l "$INPUT_BANNER_OLD" 2>/dev/null || true
+    was_mounted=1
+  fi
+  [ "$was_mounted" = 1 ] && input_banner_reload_bg
+  say "input-banner: off"
+}
+
 overlay_feature () {
-  case " $OVERLAY_FEATURES " in *" $1 "*) [ -n "$1" ] ;; *) false ;; esac || { echo "usage: overlay guide|quick|saver|dock on|off"; return 2; }
+  case " $OVERLAY_FEATURES " in *" $1 "*) [ -n "$1" ] ;; *) false ;; esac || { echo "usage: overlay guide|quick|saver|dock|banner on|off"; return 2; }
   case "$2" in
-    on) rm -f "$HH/overlay-$1-off" ;;
-    off) touch "$HH/overlay-$1-off" ;;
-    *) echo "usage: overlay guide|quick|saver|dock on|off"; return 2 ;;
+    on)
+      rm -f "$HH/overlay-$1-off"
+      [ "$1" = banner ] && { input_banner_on || return 1; }
+      ;;
+    off)
+      touch "$HH/overlay-$1-off"
+      [ "$1" = banner ] && input_banner_off
+      ;;
+    *) echo "usage: overlay guide|quick|saver|dock|banner on|off"; return 2 ;;
   esac
   sync
   say "overlay $1: $2"

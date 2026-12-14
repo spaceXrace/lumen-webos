@@ -24,11 +24,12 @@ const IMMICH_SOURCES: [(&str, &str); 5] = [("immich:recent", "Recent"), ("immich
 const SIDE_DESCRIPTIONS: [&str; 1] = [
     "One app for the Guide over Live TV, Quick Settings on the gear, your screensaver photos over the app you are in, and the Dock on Home. Switch each on or off below. Off removes it from the TV.",
 ];
-const OVERLAY_ROWS: [(&str, &str, &str); 4] = [
+const OVERLAY_ROWS: [(&str, &str, &str); 5] = [
     ("overlay-guide", "Guide over Live TV", "LIST opens Now and Next over Live TV, GUIDE the full guide. Off leaves LIST to the TV, and GUIDE opens Lumen's Guide."),
     ("overlay-quick", "Quick Settings on the gear", "Sound, picture and backlight over any app, on the gear button. In Lumen the gear opens Control Center. Off gives the gear back to LG."),
     ("overlay-saver", "Screensaver over apps", "Your screensaver photos over the app you are watching, so after a key the app is where you left it. Off opens Lumen's own screensaver instead."),
     ("overlay-dock", "Dock over apps", "Home over an app brings up Lumen's dock over it: OK opens an app, Down or a second Home opens Lumen. Off makes Home open Lumen at once."),
+    ("overlay-banner", "Input switch popup", "Replaces LG's HDMI banner with Lumen's liquid-glass popup at the top, without stealing remote or CEC focus."),
 ];
 pub const SIDE_OPTIONS: [&str; 1] = ["side-overlay"];
 pub const REMOTE_BUTTONS: [(&str, &str); 6] = [

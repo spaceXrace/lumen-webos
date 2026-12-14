@@ -363,6 +363,8 @@ struct Menu {
     ink: Spring,
     tile_ink: Spring,
     recede: Vec<Spring>,
+    scroll: Spring,
+    scroll_origin: f32,
     ends_at: Option<u32>,
 }
 
@@ -397,6 +399,8 @@ pub struct ControlCenter {
     corner: (f32, f32),
     restart_asked: bool,
     backlight_editing: bool,
+    backlight_level: Option<Spring>,
+    backlight_pulse: Spring,
     scroll_selecting: bool,
     pointer: Option<(f32, f32)>,
     clock_format: String,
@@ -466,6 +470,8 @@ impl ControlCenter {
             corner: (RIGHT_EDGE, PANEL_TOP),
             restart_asked: false,
             backlight_editing: false,
+            backlight_level: None,
+            backlight_pulse: Spring::still(0.0),
             scroll_selecting: false,
             pointer: None,
             clock_format: clock_format.to_string(),
@@ -717,20 +723,31 @@ impl ControlCenter {
         self.backlight_editing = false;
     }
 
-    fn adjust_backlight(&mut self, by: i32) {
+    fn pulse_backlight(&mut self, level: i32, now: u32) {
+        let want = (level.clamp(0, 100) as f32) / 100.0;
+        match self.backlight_level.as_mut() {
+            Some(s) => s.to(want, 175.0, 0.14, now),
+            None => self.backlight_level = Some(Spring::still(want)),
+        }
+        self.backlight_pulse.kick(0.9, 280.0, 0.0, now);
+    }
+
+    fn adjust_backlight(&mut self, by: i32, now: u32) {
         let Some(current) = tvcontrols::values().backlight else { return };
         let level = (current + by).clamp(0, 100);
         tvcontrols::patch(|c| c.backlight = Some(level));
+        self.pulse_backlight(level, now);
         backlight_soon(level);
     }
 
-    fn set_backlight_at(&mut self, x: f32) {
+    fn set_backlight_at(&mut self, x: f32, now: u32) {
         let left = DESIGN_W - self.corner.0 - CONTROLS_W;
         let (cx, _, cw, _) = cell_box(self.grid, Cell::Backlight);
         let inset = 22.0;
         let t = ((x - (left + cx + inset)) / (cw - 2.0 * inset)).clamp(0.0, 1.0);
         let level = ((t * 100.0 / BACKLIGHT_STEP as f32).round() as i32 * BACKLIGHT_STEP).clamp(0, 100);
         tvcontrols::patch(|c| c.backlight = Some(level));
+        self.pulse_backlight(level, now);
         backlight_soon(level);
     }
 
@@ -908,7 +925,7 @@ impl ControlCenter {
                     self.go_to(row, col);
                 }
                 self.backlight_editing = false;
-                self.set_backlight_at(x);
+                self.set_backlight_at(x, now);
                 Outcome::Stay
             }
             Some(Hit::Cell(row, col, cell)) => {
@@ -977,11 +994,18 @@ impl ControlCenter {
                 }
                 if let Some(cell) = self.menu.as_ref().map(|m| m.cell) {
                     let count = self.menu_items(cell, &tvcontrols::values()).len();
+                    let l = self.look.clone();
                     if let Some(menu) = self.menu.as_mut() {
+                        let prev = menu.index;
                         if delta_y > 0 {
                             menu.index = menu.index.saturating_sub(1);
                         } else if count > 0 {
                             menu.index = (menu.index + 1).min(count - 1);
+                        }
+                        if menu.index != prev {
+                            if let Some(b) = menu.beads.get_mut(menu.index) {
+                                b.press(0.035, &l, now);
+                            }
                         }
                     }
                     self.scroll_selecting = true;
@@ -994,7 +1018,7 @@ impl ControlCenter {
                         if cell_at(self.grid, self.row, self.x).0 != Cell::Backlight {
                             self.go_to(row, col);
                         }
-                        self.adjust_backlight(if delta_y > 0 { BACKLIGHT_STEP } else { -BACKLIGHT_STEP });
+                        self.adjust_backlight(if delta_y > 0 { BACKLIGHT_STEP } else { -BACKLIGHT_STEP }, now);
                         self.lift_focused(before, now);
                         (Outcome::Stay, false)
                     }
@@ -1007,11 +1031,18 @@ impl ControlCenter {
                         }
                         self.open_menu(cell, now);
                         let count = self.menu_items(cell, &tvcontrols::values()).len();
+                        let l = self.look.clone();
                         if let Some(menu) = self.menu.as_mut() {
+                            let prev = menu.index;
                             if delta_y > 0 {
                                 menu.index = menu.index.saturating_sub(1);
                             } else if count > 0 {
                                 menu.index = (menu.index + 1).min(count - 1);
+                            }
+                            if menu.index != prev {
+                                if let Some(b) = menu.beads.get_mut(menu.index) {
+                                    b.press(0.035, &l, now);
+                                }
                             }
                         }
                         self.scroll_selecting = true;
@@ -1019,7 +1050,7 @@ impl ControlCenter {
                         (Outcome::Stay, true)
                     }
                     _ if self.backlight_editing => {
-                        self.adjust_backlight(if delta_y > 0 { BACKLIGHT_STEP } else { -BACKLIGHT_STEP });
+                        self.adjust_backlight(if delta_y > 0 { BACKLIGHT_STEP } else { -BACKLIGHT_STEP }, now);
                         self.lift_focused(before, now);
                         (Outcome::Stay, false)
                     }
@@ -1065,11 +1096,11 @@ impl ControlCenter {
         if self.backlight_editing && cell == Cell::Backlight {
             return match key {
                 Key::Left => {
-                    self.adjust_backlight(-BACKLIGHT_STEP);
+                    self.adjust_backlight(-BACKLIGHT_STEP, now);
                     Outcome::Stay
                 }
                 Key::Right => {
-                    self.adjust_backlight(BACKLIGHT_STEP);
+                    self.adjust_backlight(BACKLIGHT_STEP, now);
                     Outcome::Stay
                 }
                 Key::Ok | Key::Back => {
@@ -1217,7 +1248,7 @@ impl ControlCenter {
         let mut ink = Spring::still(0.0);
         ink.to_after(140.0 + l.cc_menu_stagger * 2.0, 1.0, 220.0, 0.0, now);
         let beads = (0..n).map(|i| Bead::still(if i == chosen { 1.0 } else { 0.0 })).collect();
-        self.menu = Some(Menu { cell, index: chosen, chosen, beads, arrive, tile, home, ink, tile_ink, recede, ends_at: None });
+        self.menu = Some(Menu { cell, index: chosen, chosen, beads, arrive, tile, home, ink, tile_ink, recede, scroll: Spring::still(scroll_y), scroll_origin: scroll_y, ends_at: None });
     }
 
     fn close_menu(&mut self, pick: bool, now: u32) -> Outcome {
@@ -1496,7 +1527,7 @@ impl ControlCenter {
         }
     }
 
-    fn draw_cell(&self, d: &mut Draw, cell: Cell, cx: f32, cy: f32, w: f32, h: f32, k: f32, f: f32, alpha: f32, ink: f32, values: &Controls) {
+    fn draw_cell(&self, d: &mut Draw, cell: Cell, cx: f32, cy: f32, w: f32, h: f32, k: f32, f: f32, alpha: f32, ink: f32, values: &Controls, now: u32) {
         if alpha <= 0.004 {
             return;
         }
@@ -1505,33 +1536,43 @@ impl ControlCenter {
         if ink <= 0.0 {
             return;
         }
+        let (px, py) = if f > 0.05 {
+            let (ox, oy) = d.hover_parallax(cx, cy, w, h, 4.5, 2.8);
+            (ox * f, oy * f)
+        } else {
+            (0.0, 0.0)
+        };
+        let (icx, icy) = (cx + px, cy + py);
         match cell {
-            Cell::Sound | Cell::Picture | Cell::Clock | Cell::Sleep => Self::row_inside(d, &self.tile_row(cell, values), cx, cy, k, ink),
+            Cell::Sound | Cell::Picture | Cell::Clock | Cell::Sleep => Self::row_inside(d, &self.tile_row(cell, values), icx, icy, k, ink),
             Cell::Backlight => {
-                let (_, _, bw, bh) = cell_box(self.grid, cell);
+                let (_, _, bw, _) = cell_box(self.grid, cell);
                 let editing = self.backlight_editing;
+                let pulse = self.backlight_pulse.at(now).clamp(0.0, 1.0);
                 if let Some(level) = values.backlight {
-                    let fill = backlight_fill(d, bw, bh, level);
-                    let fill_alpha = if editing { ink } else { (FILL_UNFOCUSED + (1.0 - FILL_UNFOCUSED) * f) * ink };
-                    d.picture(fill, cx - w / 2.0, cy - h / 2.0, w, h, fill_alpha);
+                    let fill = self.backlight_level.as_ref().map_or((level.clamp(0, 100) as f32) / 100.0, |s| s.at(now));
+                    let fill_alpha = if editing { ink } else { (FILL_UNFOCUSED + (1.0 - FILL_UNFOCUSED) * f.max(pulse)) * ink };
+                    d.slider(cx - w / 2.0, cy - h / 2.0, w, h, fill, f.max(if editing { 1.0 } else { 0.0 }), pulse, fill_alpha);
                 }
                 let left = -bw / 2.0 + 22.0;
-                let glyph_ink = if editing { ACCENT_ON } else { GLYPH_INK };
-                let glyph_alpha = if editing { ink } else { GLYPH_ALPHA * ink };
-                Self::mark(d, SUN, 34, cx + (left + 17.0) * k, cy, k, glyph_ink, glyph_alpha);
+                let glyph_ink = if editing { ACCENT_ON } else if pulse > 0.05 { [1.0, 0.96 + 0.04 * (1.0 - pulse), 0.86 + 0.14 * (1.0 - pulse)] } else { GLYPH_INK };
+                let glyph_alpha = if editing { ink } else { (GLYPH_ALPHA + (1.0 - GLYPH_ALPHA) * pulse) * ink };
+                let sun_k = k * (1.0 + 0.14 * pulse);
+                Self::mark(d, SUN, 34, icx + (left + 17.0) * k, icy, sun_k, glyph_ink, glyph_alpha);
                 if let Some(text) = d.text(cell_label(cell), &NAME) {
-                    text.draw_scaled(d, cx + (left + 34.0 + 12.0) * k, cy + 8.0 * k, k, ink);
+                    text.draw_scaled(d, icx + (left + 34.0 + 12.0) * k, icy + 8.0 * k, k, ink);
                 }
                 if let Some(level) = values.backlight {
                     let num_style = if editing { Style { ink: ACCENT_ON, ..NUMBER } } else { NUMBER };
+                    let num_k = k * (1.0 + 0.08 * pulse);
                     if let Some(text) = d.text(&level.to_string(), &num_style) {
-                        text.draw_scaled(d, cx + (bw / 2.0 - 26.0) * k - text.advance * k, cy + 8.0 * k, k, ink);
+                        text.draw_scaled(d, icx + (bw / 2.0 - 26.0) * k - text.advance * num_k, icy + 8.0 * num_k, num_k, ink);
                     }
                 }
             }
             _ => {
                 let on = cell == Cell::Eye && values.eye_comfort;
-                Self::mark(d, circle_glyph(cell), 44, cx, cy, k, if on { ACCENT_ON } else { GLYPH_INK }, if on { ink } else { GLYPH_ALPHA * ink });
+                Self::mark(d, circle_glyph(cell), 44, icx, icy, k, if on { ACCENT_ON } else { GLYPH_INK }, if on { ink } else { GLYPH_ALPHA * ink });
             }
         }
     }
@@ -1550,6 +1591,14 @@ impl ControlCenter {
 
     fn draw_controls(&mut self, d: &mut Draw, now: u32) {
         let values = tvcontrols::values();
+        if let Some(level) = values.backlight {
+            let want = (level.clamp(0, 100) as f32) / 100.0;
+            match self.backlight_level.as_mut() {
+                Some(s) if (s.target() - want).abs() > 0.002 => s.to(want, 175.0, 0.14, now),
+                None => self.backlight_level = Some(Spring::still(want)),
+                _ => {}
+            }
+        }
         let place = self.place(now);
         let (shown, ink) = (self.shown.at(now).clamp(0.0, 1.0), self.ink.at(now).clamp(0.0, 1.0));
         let (left, top) = (DESIGN_W - self.corner.0 - CONTROLS_W, self.corner.1);
@@ -1578,7 +1627,7 @@ impl ControlCenter {
                 let (cx, cy) = (rx + (cx - rx) * rk, ry + (cy - (top + r as f32 * step)) * rk);
                 let (cx, cy) = place.at(cx, cy);
                 let k = rk * place.ink() * (sx * sy).sqrt();
-                self.draw_cell(d, cell, cx, cy, w * sx * rk * place.sx, h * sy * rk * place.sy, k, f.clamp(0.0, 1.0), alpha, ink, &values);
+                self.draw_cell(d, cell, cx, cy, w * sx * rk * place.sx, h * sy * rk * place.sy, k, f.clamp(0.0, 1.0), alpha, ink, &values, now);
             }
         }
         if self.menu.is_none() {
@@ -1600,21 +1649,38 @@ impl ControlCenter {
             return;
         }
         self.sync_menu_len(list.len());
-        let Some(menu) = self.menu.as_ref() else { return };
         let (placements, total_h) = layout_items(&list);
         let max_list_h = (DESIGN_H - top - 44.0).max(OPT_H);
         let scrolling = total_h > max_list_h;
-        let scroll_y = if scrolling {
-            let focus_cy = placements.get(menu.index).map_or(0.0, |p| p.cy);
-            (focus_cy - max_list_h / 2.0).clamp(0.0, total_h - max_list_h)
-        } else {
-            0.0
+        if let Some(menu) = self.menu.as_mut() {
+            let target_scroll = if scrolling {
+                let focus_cy = placements.get(menu.index).map_or(0.0, |p| p.cy);
+                (focus_cy - max_list_h / 2.0).clamp(0.0, total_h - max_list_h)
+            } else {
+                0.0
+            };
+            if (menu.scroll.target() - target_scroll).abs() > 0.5 {
+                menu.scroll.to(target_scroll, 230.0, 0.08, now);
+            }
+        }
+        let Some(menu) = self.menu.as_ref() else { return };
+        let scroll_y = if scrolling { menu.scroll.at(now) } else { 0.0 };
+        let scroll_delta = if menu.ends_at.is_none() { scroll_y - menu.scroll_origin } else { 0.0 };
+        let edge_fade = |cy: f32| -> (f32, f32) {
+            if !scrolling || menu.ends_at.is_some() {
+                return (1.0, 1.0);
+            }
+            let top_d = (cy - OPT_H * 0.5) / 56.0;
+            let bot_d = (max_list_h - (cy + OPT_H * 0.5)) / 56.0;
+            let t = top_d.min(bot_d).clamp(0.0, 1.0);
+            let smooth = t * t * (3.0 - 2.0 * t);
+            (0.18 + 0.82 * smooth, 0.94 + 0.06 * smooth)
         };
         let tile = menu.tile.map(|s| s.at(now));
         let rects: Vec<(f32, f32, f32, f32, f32)> = (0..list.len())
             .map(|j| {
                 if j == menu.chosen {
-                    return (tile[0], tile[1], tile[2].max(0.0), tile[3].max(0.0), 1.0);
+                    return (tile[0], tile[1] - scroll_delta, tile[2].max(0.0), tile[3].max(0.0), 1.0);
                 }
                 let v = menu.arrive[j].at(now);
                 let lerp = |a: f32, b: f32| a + (b - a) * v;
@@ -1629,9 +1695,10 @@ impl ControlCenter {
                 let bead = &menu.beads[j];
                 let f = bead.lift.at(now);
                 let p = bead.press.at(now);
-                let lift = if j == menu.chosen && menu.tile_ink.at(now) > 0.5 { 1.0 + (FOCUS_LIFT - 1.0) * f } else { 1.0 + (PRESS_LIFT - 1.0) * f };
+                let (ef_a, ef_s) = edge_fade(cy);
+                let lift = (if j == menu.chosen && menu.tile_ink.at(now) > 0.5 { 1.0 + (FOCUS_LIFT - 1.0) * f } else { 1.0 + (PRESS_LIFT - 1.0) * f }) * ef_s;
                 let (x, y) = place.at(left + cx, top + cy);
-                Shape { cx: x, cy: y, hw: hw * lift * (1.0 + p * 0.45) * place.sx, hh: hh * lift * (1.0 - p) * place.sy, radius: 0.0, focus: f.clamp(0.0, 1.0), alpha: a * shown, list: false, tail: (0.0, 0.0), swell: (0.0, 0.0) }
+                Shape { cx: x, cy: y, hw: hw * lift * (1.0 + p * 0.45) * place.sx, hh: hh * lift * (1.0 - p) * place.sy, radius: 0.0, focus: f.clamp(0.0, 1.0), alpha: a * shown * ef_a, list: false, tail: (0.0, 0.0), swell: (0.0, 0.0) }
             })
             .collect();
         let clipped = scrolling && menu.ends_at.is_none();
@@ -1677,7 +1744,14 @@ impl ControlCenter {
                     continue;
                 }
                 let s = shapes[j];
+                let (ef_a, _) = edge_fade(rects[j].1);
                 let k = (s.hh / (OPT_H / 2.0)).min(s.hw / (CONTROLS_W / 2.0));
+                let (px, py) = if s.focus > 0.05 {
+                    let (ox, oy) = d.hover_parallax(s.cx, s.cy, 2.0 * s.hw, 2.0 * s.hh, 4.0, 2.2);
+                    (ox * s.focus, oy * s.focus)
+                } else {
+                    (0.0, 0.0)
+                };
                 let row = Row {
                     width: CONTROLS_W,
                     mark: Mark::Glyph(item.glyph, 34),
@@ -1686,7 +1760,14 @@ impl ControlCenter {
                     sub: item.sub.clone(),
                     ink: if item.active { ACCENT_ON } else { GLYPH_INK },
                 };
-                Self::row_inside(d, &row, s.cx, s.cy, k, a);
+                Self::row_inside(d, &row, s.cx + px, s.cy + py, k, a * ef_a);
+                if item.active {
+                    let dot = 8.0 * k;
+                    let dx = s.cx + px + (CONTROLS_W / 2.0 - 24.0) * k - dot / 2.0;
+                    let dy = s.cy + py - dot / 2.0;
+                    d.fill(dx - 3.0 * k, dy - 3.0 * k, dot + 6.0 * k, dot + 6.0 * k, (dot + 6.0 * k) / 2.0, [ACCENT_ON[0], ACCENT_ON[1], ACCENT_ON[2], 0.28 * a * ef_a]);
+                    d.fill(dx, dy, dot, dot, dot / 2.0, [ACCENT_ON[0], ACCENT_ON[1], ACCENT_ON[2], 0.95 * a * ef_a]);
+                }
             }
         }
         if clipped {
@@ -1731,9 +1812,15 @@ impl ControlCenter {
             let (w, h) = (INPUTS_W * lift * (1.0 + p * 0.45) * rk * place.sx, OPT_H * lift * (1.0 - p) * rk * place.sy);
             let k = lift * rk * place.ink();
             Self::glass(d, cx, cy, w, h, f.clamp(0.0, 1.0), seen);
+            let (px, py) = if f > 0.05 {
+                let (ox, oy) = d.hover_parallax(cx, cy, w, h, 4.0, 2.2);
+                (ox * f.clamp(0.0, 1.0), oy * f.clamp(0.0, 1.0))
+            } else {
+                (0.0, 0.0)
+            };
             let icon = Self::input_icon(d, &input.icon);
             let row = Row { width: INPUTS_W, mark: Mark::Picture(icon), mark_box: 40.0, name: &input.label, sub: None, ink: GLYPH_INK };
-            Self::row_inside(d, &row, cx, cy, k, seen * ink);
+            Self::row_inside(d, &row, cx + px, cy + py, k, seen * ink);
         }
     }
 
@@ -1763,12 +1850,14 @@ impl ControlCenter {
     }
 
     fn busy(&self, now: u32) -> bool {
-        [&self.open_x, &self.open_y, &self.shown, &self.shade, &self.ink].iter().any(|s| s.busy(now)) || self.shade_pending
+        [&self.open_x, &self.open_y, &self.shown, &self.shade, &self.ink, &self.backlight_pulse].iter().any(|s| s.busy(now)) || self.shade_pending
+            || self.backlight_level.as_ref().is_some_and(|s| s.busy(now))
             || self.rows_in.iter().any(|s| s.busy(now))
             || self.beads.iter().any(|b| b.busy(now))
             || self.input_beads.iter().any(|b| b.busy(now))
             || self.menu.as_ref().is_some_and(|m| {
                 m.ends_at.is_some()
+                    || m.scroll.busy(now)
                     || m.beads.iter().any(|b| b.busy(now))
                     || m.arrive.iter().chain(m.tile.iter()).chain(m.recede.iter()).any(|s| s.busy(now))
                     || [&m.ink, &m.tile_ink].iter().any(|s| s.busy(now))

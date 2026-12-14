@@ -194,21 +194,41 @@ uniform vec3 u_shadow;
 uniform float u_focus;
 uniform float u_wide;
 uniform float u_turn;
+uniform vec3 u_cursor;
 void main() {
   vec2 hs = u_box.zw * 0.5;
-  vec2 p = v_px - (u_box.xy + hs);
+  vec2 center = u_box.xy + hs;
+  vec2 p = v_px - center;
   float cs = cos(u_turn), sn = sin(u_turn);
   p = vec2(cs * p.x + sn * p.y, -sn * p.x + cs * p.y);
   float d = rr(p, hs, u_radius);
   float a = clamp(0.5 - d, 0.0, 1.0);
   float shadow = u_shadow.z * (1.0 - smoothstep(-0.6 * u_shadow.y, u_shadow.y, rr(p - vec2(0.0, u_shadow.x), hs, u_radius)));
   if (a <= 0.0) { gl_FragColor = vec4(0.0, 0.0, 0.0, shadow); return; }
+  vec2 c_shift = vec2(0.0);
+  float hover_here = 0.0;
+  float c_spot = 0.0;
+  float c_rim = 0.0;
+  if (u_cursor.z > 0.5) {
+    vec2 c_rel = u_cursor.xy - center;
+    float c_in = rr(c_rel, hs, u_radius);
+    hover_here = (1.0 - smoothstep(-8.0, 44.0, c_in)) * u_focus;
+    vec2 norm_c = clamp(c_rel / max(hs, vec2(1.0)), vec2(-1.0), vec2(1.0));
+    c_shift = norm_c * vec2(6.0, 4.0) * hover_here;
+    float cdist = length(v_px - u_cursor.xy);
+    float spot_r = max(min(u_box.z, u_box.w) * 0.95, 110.0);
+    float spot = exp(-(cdist * cdist) / (spot_r * spot_r));
+    float core = exp(-(cdist * cdist) / (46.0 * 46.0));
+    c_spot = clamp((spot * 0.22 + core * 0.14) * hover_here, 0.0, 0.42);
+    c_rim = exp(-(cdist * cdist) / (125.0 * 125.0)) * hover_here;
+  }
+  vec2 ip = p - c_shift;
   vec3 col = u_bg;
   if (u_wide > 0.5) {
-    vec4 icon = texture2D(u_icon, p / u_box.zw + 0.5);
+    vec4 icon = texture2D(u_icon, clamp(ip / u_box.zw + 0.5, vec2(0.002), vec2(0.998)));
     col = icon.rgb;
-  } else if (abs(p.x) < hs.y) {
-    vec4 icon = texture2D(u_icon, p / u_box.w + 0.5);
+  } else if (abs(ip.x) < hs.y) {
+    vec4 icon = texture2D(u_icon, ip / u_box.w + 0.5);
     col = mix(col, icon.rgb, icon.a);
   }
   float g = dot(p, vec2(0.342, 0.940)) / (u_box.z * 0.342 + u_box.w * 0.940) + 0.5;
@@ -217,10 +237,19 @@ void main() {
   col *= 1.0 - 0.08 * clamp((g - 0.55) / 0.45, 0.0, 1.0);
   float f = dot(p, vec2(0.906, 0.423)) / (u_box.z * 0.906 + u_box.w * 0.423) + 0.5;
   float lift = f < 0.28 ? mix(0.36, 0.10, f / 0.28) : mix(0.10, 0.0, clamp((f - 0.28) / 0.18, 0.0, 1.0));
-  col = mix(col, vec3(1.0), lift * u_focus);
+  col = mix(col, vec3(1.0), lift * u_focus * (1.0 - 0.5 * hover_here));
+  if (c_spot > 0.001) {
+    vec3 spot_col = mix(vec3(0.80, 0.92, 1.0), vec3(1.0, 0.99, 0.97), clamp(c_spot * 2.4, 0.0, 1.0));
+    col = mix(col, spot_col, c_spot);
+  }
   vec2 n = rr_normal(p, hs, u_radius);
-  float edge = 1.0 - smoothstep(0.5, 2.0, -d);
+  float edge = 1.0 - smoothstep(0.5, 2.2, -d);
+  float glow = 1.0 - smoothstep(0.0, 14.0, -d);
   col = mix(col, vec3(1.0), edge * (0.55 * max(-n.y, 0.0) + 0.28 * max(-n.x, 0.0)));
+  if (c_rim > 0.001) {
+    vec3 rim_col = mix(vec3(0.76, 0.92, 1.0), vec3(1.0), clamp(c_rim * 0.7, 0.0, 1.0));
+    col = mix(col, rim_col, clamp(c_rim * (0.72 * edge + 0.16 * glow), 0.0, 0.85));
+  }
   col *= 1.0 - 0.18 * edge * max(n.y, 0.0);
   gl_FragColor = vec4(col * a, a + (1.0 - a) * shadow);
 }
@@ -249,9 +278,11 @@ uniform vec4 u_shape;
 uniform vec4 u_light;
 uniform vec2 u_side;
 uniform vec2 u_depth;
+uniform vec3 u_cursor;
 void main() {
   vec2 hs = u_box.zw * 0.5;
-  vec2 p = v_px - (u_box.xy + hs);
+  vec2 center = u_box.xy + hs;
+  vec2 p = v_px - center;
   float r = min(u_look.x, min(hs.x, hs.y));
   float d = rr(p, hs, r);
   float a = clamp(0.5 - d, 0.0, 1.0);
@@ -279,22 +310,49 @@ void main() {
   alpha = alpha + (1.0 - alpha) * sheen;
   col = col * (1.0 - u_shape.z) + u_shape.z;
   alpha = alpha + (1.0 - alpha) * u_shape.z;
-  float facing = dot(n, u_light.xy);
+  vec2 light_dir = u_light.xy;
+  float hover_here = 0.0;
+  float c_spot = 0.0;
+  float c_rim = 0.0;
+  if (u_cursor.z > 0.5) {
+    vec2 c_rel = u_cursor.xy - center;
+    float c_in = rr(c_rel, hs, r);
+    hover_here = 1.0 - smoothstep(-8.0, 56.0, c_in);
+    float c_len = length(c_rel);
+    if (c_len > 1.0) {
+      light_dir = normalize(mix(light_dir, c_rel / c_len, hover_here * 0.62));
+    }
+    float cdist = length(v_px - u_cursor.xy);
+    float spot_r = max(min(u_box.z, u_box.w) * 1.15, 105.0);
+    float spot = exp(-(cdist * cdist) / (spot_r * spot_r));
+    float core = exp(-(cdist * cdist) / (44.0 * 44.0));
+    float prox = 1.0 - smoothstep(0.0, 270.0, cdist);
+    c_spot = clamp((spot * 0.24 + core * 0.14) * hover_here + spot * 0.07 * prox, 0.0, 0.45);
+    c_rim = exp(-(cdist * cdist) / (135.0 * 135.0)) * (0.35 * prox + 0.65 * hover_here);
+  }
+  float facing = dot(n, light_dir);
   float band = smoothstep(-5.0, -2.0, d) * (1.0 - smoothstep(-2.5, -0.5, d));
-  float blue = clamp(band * 0.5 * smoothstep(0.0, 0.5, facing) * u_light.w, 0.0, 1.0);
-  float pink = clamp(band * 0.28 * smoothstep(0.0, 0.5, -facing) * u_light.w, 0.0, 1.0);
+  float prism = u_light.w + 0.55 * c_rim;
+  float blue = clamp(band * 0.5 * smoothstep(0.0, 0.5, facing) * prism, 0.0, 1.0);
+  float pink = clamp(band * 0.28 * smoothstep(0.0, 0.5, -facing) * prism, 0.0, 1.0);
   col = col * (1.0 - blue) + vec3(0.43, 0.78, 1.0) * blue;
   alpha = alpha + (1.0 - alpha) * blue;
   col = col * (1.0 - pink) + vec3(1.0, 0.47, 0.75) * pink;
   alpha = alpha + (1.0 - alpha) * pink;
-  float edge = 1.0 - smoothstep(0.0, 2.0, -d);
-  float glow = 1.0 - smoothstep(0.0, 14.0, -d);
-  float rim = clamp(u_look.w * (edge * (0.55 * max(facing, 0.0) + 0.25 * max(-facing, 0.0)) + 0.05 * u_shape.w * glow), 0.0, 1.0);
-  col = col * (1.0 - rim) + rim;
+  float edge = 1.0 - smoothstep(0.0, 2.2, -d);
+  float glow = 1.0 - smoothstep(0.0, 16.0, -d);
+  float rim = clamp(u_look.w * (edge * (0.55 * max(facing, 0.0) + 0.25 * max(-facing, 0.0)) + 0.05 * u_shape.w * glow) + c_rim * (0.58 * edge + 0.16 * glow), 0.0, 1.0);
+  vec3 rim_col = mix(vec3(1.0), vec3(0.84, 0.94, 1.0), clamp(c_rim * 0.6, 0.0, 1.0));
+  col = col * (1.0 - rim) + rim_col * rim;
   alpha = alpha + (1.0 - alpha) * rim;
-  float spark = clamp(u_light.z * (pow(max(facing, 0.0), 6.0) * (smoothstep(-4.0, -0.5, d) + 0.35 * glow) + 0.5 * pow(max(-facing, 0.0), 6.0) * smoothstep(-4.0, -0.5, d)), 0.0, 1.0);
+  float spark = clamp((u_light.z + 0.35 * hover_here) * (pow(max(facing, 0.0), 6.0) * (smoothstep(-4.0, -0.5, d) + 0.35 * glow) + 0.5 * pow(max(-facing, 0.0), 6.0) * smoothstep(-4.0, -0.5, d)), 0.0, 1.0);
   col = col * (1.0 - spark) + spark;
   alpha = alpha + (1.0 - alpha) * spark;
+  if (c_spot > 0.001) {
+    vec3 spot_col = mix(vec3(0.76, 0.90, 1.0), vec3(1.0, 0.99, 0.97), clamp(c_spot * 2.2, 0.0, 1.0));
+    col = col * (1.0 - c_spot) + spot_col * c_spot;
+    alpha = alpha + (1.0 - alpha) * c_spot;
+  }
   gl_FragColor = vec4(col * a, alpha * a + (1.0 - alpha * a) * shadow) * u_alpha;
 }
 "#;
@@ -310,6 +368,106 @@ void main() {
   vec2 hs = u_box.zw * 0.5;
   float a = clamp(0.5 - rr(v_px - (u_box.xy + hs), hs, min(u_radius, min(hs.x, hs.y))), 0.0, 1.0);
   gl_FragColor = vec4(u_ink.rgb, 1.0) * u_ink.a * a;
+}
+"#;
+
+pub const HOVER_GLOW_FRAGMENT: &str = r#"uniform vec4 u_box;
+uniform float u_radius;
+uniform vec3 u_cursor;
+uniform vec2 u_state;
+void main() {
+  vec2 hs = u_box.zw * 0.5;
+  vec2 center = u_box.xy + hs;
+  vec2 p = v_px - center;
+  float r = min(u_radius, min(hs.x, hs.y));
+  float d = rr(p, hs, r);
+  float a = clamp(0.5 - d, 0.0, 1.0);
+  if (a <= 0.0) { discard; }
+  float focused = u_state.x;
+  float alpha = u_state.y;
+  float edge = 1.0 - smoothstep(0.0, 2.2, -d);
+  float inner = 1.0 - smoothstep(0.0, 14.0, -d);
+  vec2 n = rr_normal(p, hs, r);
+  if (focused > 0.5) {
+    // Focused pill: crisp pearl-glass specular sheen tracking cursor
+    float top_gloss = smoothstep(hs.y, -hs.y, p.y);
+    vec2 spot_center = u_cursor.z > 0.5 ? u_cursor.xy : (center + vec2(-hs.x * 0.35, -hs.y * 0.6));
+    float cdist = length(v_px - spot_center);
+    float wide = max(u_box.z * 0.28, 150.0);
+    float spot = exp(-(cdist * cdist) / (wide * wide));
+    float core = exp(-(cdist * cdist) / (68.0 * 68.0));
+    float rim_spot = exp(-(cdist * cdist) / (155.0 * 155.0));
+    vec2 to_c = spot_center - center;
+    float c_len = length(to_c);
+    vec2 ldir = c_len > 1.0 ? (to_c / c_len) : vec2(-0.5, -0.86);
+    float facing = max(dot(n, ldir), 0.0);
+    vec3 tint = mix(vec3(0.80, 0.92, 1.0), vec3(1.0, 1.0, 1.0), clamp(core * 1.4 + 0.4, 0.0, 1.0));
+    float sheen = clamp(top_gloss * 0.12 + spot * 0.42 + core * 0.36 + edge * (0.24 + 0.55 * rim_spot + 0.18 * facing) + inner * rim_spot * 0.16, 0.0, 0.92);
+    gl_FragColor = vec4(tint * sheen, sheen) * a * alpha;
+  } else {
+    // Unfocused pill: tight vertically (~1 neighbor), vivid luminous border shimmer
+    if (u_cursor.z < 0.5) { discard; }
+    vec2 d_ell = vec2((v_px.x - u_cursor.x) * 0.72, (v_px.y - u_cursor.y) * 2.05);
+    float edist = length(d_ell);
+    float prox = 1.0 - smoothstep(0.0, 185.0, edist);
+    if (prox <= 0.001) { discard; }
+    float rim_spot = exp(-(edist * edist) / (105.0 * 105.0));
+    float body_spot = exp(-(edist * edist) / (130.0 * 130.0));
+    float strength = clamp(edge * rim_spot * 0.68 + inner * rim_spot * 0.14 + body_spot * 0.12 * prox, 0.0, 0.72);
+    vec3 tint = mix(vec3(0.74, 0.90, 1.0), vec3(1.0, 1.0, 1.0), clamp(rim_spot * 0.75, 0.0, 1.0));
+    gl_FragColor = vec4(tint * strength, strength) * a * alpha;
+  }
+}
+"#;
+
+pub const SLIDER_FRAGMENT: &str = r#"uniform vec4 u_box;
+uniform vec4 u_slider;
+uniform vec3 u_cursor;
+void main() {
+  vec2 hs = u_box.zw * 0.5;
+  vec2 center = u_box.xy + hs;
+  vec2 p = v_px - center;
+  float r = min(hs.x, hs.y);
+  float d = rr(p, hs, r);
+  float inside = clamp(0.5 - d, 0.0, 1.0);
+  if (inside <= 0.0) { discard; }
+  float fill = clamp(u_slider.x, 0.0, 1.0);
+  float focus = clamp(u_slider.y, 0.0, 1.0);
+  float pulse = clamp(u_slider.z, 0.0, 1.0);
+  float alpha = u_slider.w;
+  float lx = v_px.x - u_box.x;
+  float ly = (v_px.y - u_box.y) / max(u_box.w, 1.0);
+  float fx = fill * u_box.z;
+  float in_fill = smoothstep(fx + 1.2, fx - 1.2, lx);
+  float t = clamp(lx / max(fx, 1.0), 0.0, 1.0);
+  // Warm sunlit champagne-white -> brilliant pure white glass energy fill
+  vec3 warm = mix(vec3(1.0, 0.92, 0.78), vec3(1.0, 0.99, 0.96), smoothstep(0.0, 1.0, t * 0.65 + fill * 0.35));
+  float top_sheen = pow(clamp(1.0 - ly, 0.0, 1.0), 2.2) * 0.24;
+  float bot_depth = smoothstep(0.55, 1.0, ly) * 0.08;
+  float body_a = mix(0.24, 0.42, t) + top_sheen - bot_depth;
+  // Inner rim along filled portion
+  float rim = (1.0 - smoothstep(0.0, 2.2, -d)) * (0.45 + 0.25 * (1.0 - ly));
+  float inner_glow = (1.0 - smoothstep(0.0, 16.0, -d)) * 0.11;
+  // Radiant liquid meniscus at the moving tip
+  float dist_tip = abs(lx - fx);
+  float tip_core = exp(-(dist_tip * dist_tip) / (5.0 * 5.0)) * step(0.015, fill) * (0.48 + 0.42 * pulse);
+  float tip_bloom = exp(-(dist_tip * dist_tip) / (30.0 * 30.0)) * step(0.015, fill) * (0.18 + 0.28 * pulse);
+  // Energy wave on scroll pulse
+  float wave = pulse * 0.18 * (0.4 + 0.6 * t);
+  // Cursor glint along the slider
+  float c_glint = 0.0;
+  if (u_cursor.z > 0.5) {
+    float cdist = length(v_px - u_cursor.xy);
+    c_glint = exp(-(cdist * cdist) / (75.0 * 75.0)) * 0.16 * focus;
+  }
+  float fill_strength = clamp((body_a + rim + inner_glow + wave) * in_fill + tip_core * in_fill + tip_bloom * (0.75 * in_fill + 0.25) + c_glint, 0.0, 0.95);
+  // Subtle cast shadow right past the fill meniscus
+  float past = lx - fx;
+  float shadow = (1.0 - in_fill) * step(0.02, fill) * exp(-max(past, 0.0) / 10.0) * 0.22;
+  vec3 col = mix(warm, vec3(1.0, 0.98, 0.92), clamp(tip_core + rim + pulse * 0.5, 0.0, 1.0));
+  float out_a = (fill_strength + shadow * (1.0 - fill_strength)) * inside * alpha;
+  vec3 out_rgb = col * fill_strength * inside * alpha;
+  gl_FragColor = vec4(out_rgb, out_a);
 }
 "#;
 
@@ -344,6 +502,7 @@ uniform vec3 u_bend;
 uniform vec4 u_shape;
 uniform vec4 u_light;
 uniform vec2 u_side;
+uniform vec3 u_cursor;
 float uneven(vec2 p, float r1, float r2, float h) {
   if (h <= abs(r1 - r2) + 0.01) return min(length(p) - r1, length(p - vec2(0.0, h)) - r2);
   p.x = abs(p.x);
@@ -438,22 +597,45 @@ void main() {
   alpha = alpha + (1.0 - alpha) * sheen;
   col = col * (1.0 - u_shape.z) + u_shape.z;
   alpha = alpha + (1.0 - alpha) * u_shape.z;
-  float facing = dot(n, u_light.xy);
+  vec2 light_dir = u_light.xy;
+  float c_spot = 0.0;
+  float c_rim = 0.0;
+  if (u_cursor.z > 0.5) {
+    vec2 c_rel = u_cursor.xy - centre;
+    float c_len = length(c_rel);
+    float hover_here = 1.0 - smoothstep(-8.0, 48.0, rr(c_rel, hs, min(hs.x, hs.y)));
+    if (c_len > 1.0) {
+      light_dir = normalize(mix(light_dir, c_rel / c_len, hover_here * 0.6));
+    }
+    float cdist = length(v_px - u_cursor.xy);
+    float spot_r = max(min(hs.x, hs.y) * 2.1, 80.0);
+    float spot = exp(-(cdist * cdist) / (spot_r * spot_r));
+    float prox = 1.0 - smoothstep(0.0, 200.0, cdist);
+    c_spot = clamp(spot * 0.28 * hover_here + spot * 0.06 * prox, 0.0, 0.38);
+    c_rim = exp(-(cdist * cdist) / (110.0 * 110.0)) * (0.35 * prox + 0.65 * hover_here);
+  }
+  float facing = dot(n, light_dir);
   float band = smoothstep(-5.0, -2.0, d) * (1.0 - smoothstep(-2.5, -0.5, d));
-  float blue = clamp(band * 0.5 * smoothstep(0.0, 0.5, facing) * u_light.w, 0.0, 1.0);
-  float pink = clamp(band * 0.28 * smoothstep(0.0, 0.5, -facing) * u_light.w, 0.0, 1.0);
+  float prism = u_light.w + 0.5 * c_rim;
+  float blue = clamp(band * 0.5 * smoothstep(0.0, 0.5, facing) * prism, 0.0, 1.0);
+  float pink = clamp(band * 0.28 * smoothstep(0.0, 0.5, -facing) * prism, 0.0, 1.0);
   col = col * (1.0 - blue) + vec3(0.43, 0.78, 1.0) * blue;
   alpha = alpha + (1.0 - alpha) * blue;
   col = col * (1.0 - pink) + vec3(1.0, 0.47, 0.75) * pink;
   alpha = alpha + (1.0 - alpha) * pink;
   float edge = 1.0 - smoothstep(0.0, 2.0, -d);
   float glow = 1.0 - smoothstep(0.0, 14.0, -d);
-  float rim = clamp(u_look.w * (1.0 + 0.6 * f) * (edge * (0.55 * max(facing, 0.0) + 0.25 * max(-facing, 0.0)) + 0.05 * u_shape.w * glow), 0.0, 1.0);
+  float rim = clamp(u_look.w * (1.0 + 0.6 * f) * (edge * (0.55 * max(facing, 0.0) + 0.25 * max(-facing, 0.0)) + 0.05 * u_shape.w * glow) + c_rim * (0.55 * edge + 0.14 * glow), 0.0, 1.0);
   col = col * (1.0 - rim) + rim;
   alpha = alpha + (1.0 - alpha) * rim;
   float spark = clamp(u_light.z * (pow(max(facing, 0.0), 6.0) * (smoothstep(-4.0, -0.5, d) + 0.35 * glow) + 0.5 * pow(max(-facing, 0.0), 6.0) * smoothstep(-4.0, -0.5, d)), 0.0, 1.0);
   col = col * (1.0 - spark) + spark;
   alpha = alpha + (1.0 - alpha) * spark;
+  if (c_spot > 0.001) {
+    vec3 spot_col = mix(vec3(0.76, 0.90, 1.0), vec3(1.0, 0.99, 0.97), clamp(c_spot * 2.4, 0.0, 1.0));
+    col = col * (1.0 - c_spot) + spot_col * c_spot;
+    alpha = alpha + (1.0 - alpha) * c_spot;
+  }
   gl_FragColor = vec4(col * a, alpha * a + (1.0 - alpha * a) * shadow) * fade;
 }
 "#;

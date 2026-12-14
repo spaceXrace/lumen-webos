@@ -1,5 +1,6 @@
 #!/bin/sh
 set -e
+export PATH="$HOME/.cargo/bin:$PATH"
 HERE=$(cd "$(dirname "$0")" && pwd)
 SDK=${WEBOS_SDK:-$HOME/toolchains/arm-webos-linux-gnueabi_sdk-buildroot}
 TARGET=armv7-unknown-linux-gnueabi

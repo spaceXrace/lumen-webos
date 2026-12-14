@@ -321,7 +321,9 @@ extern "C" {
     pub fn getuid() -> u32;
     pub fn lumen_abi_checked() -> c_int;
     #[cfg(feature = "webos")]
-    pub fn lumen_claim_window(window: *mut SDL_Window, overlay: c_int) -> c_int;
+    pub fn lumen_claim_window(window: *mut SDL_Window, mode: c_int) -> c_int;
+    #[cfg(feature = "webos")]
+    pub fn lumen_set_window_type(mode: c_int) -> c_int;
     #[cfg(feature = "webos")]
     pub fn lumen_export_video_window(window: *mut SDL_Window) -> *const c_char;
     #[cfg(feature = "webos")]

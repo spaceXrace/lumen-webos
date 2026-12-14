@@ -607,8 +607,9 @@ try:
     for v in json.loads(raw_vo).get('video', []):
         if v.get('appId') != app_id:
             continue
+        si = v.get('sourceInput') or {}
         vi = v.get('videoInfo') or {}
-        if int(vi.get('width') or 0) > 0:
+        if int(v.get('width') or si.get('width') or vi.get('width') or 0) > 0:
             has_video = True
             break
 except Exception:

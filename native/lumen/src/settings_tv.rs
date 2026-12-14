@@ -37,7 +37,7 @@ pub struct TvState {
     pub aerial_nosignal: bool,
 }
 
-pub const OVERLAY_FEATURES: [&str; 4] = ["guide", "quick", "saver", "dock"];
+pub const OVERLAY_FEATURES: [&str; 5] = ["guide", "quick", "saver", "dock", "banner"];
 
 pub fn parse_tv_state(text: &str) -> TvState {
     let field = |name: &str| text.lines().filter_map(|line| line.split_once('=')).find(|(key, _)| key.trim() == name).map_or(String::new(), |(_, value)| value.trim().to_string());

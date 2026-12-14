@@ -1001,6 +1001,8 @@ impl SettingsScreen {
             "overlay-saver" => "overlaySaverOn",
             "overlay-dock" if !s.overlay_off.iter().any(|f| f == "dock") => "overlayDockOff",
             "overlay-dock" => "overlayDockOn",
+            "overlay-banner" if !s.overlay_off.iter().any(|f| f == "banner") => "overlayBannerOff",
+            "overlay-banner" => "overlayBannerOn",
             "bt-reconnect-suppress" if s.bt_reconnect_suppress => "btReconnectSuppressOff",
             "bt-reconnect-suppress" => "btReconnectSuppressOn",
             "unfuck-mute" if s.unfuck_mute => "unfuckMuteOff",
@@ -1866,7 +1868,7 @@ impl SettingsScreen {
 
     fn row_plate(d: &mut Draw, focused: bool) -> (Tex, f32) {
         if focused {
-            (Self::shape(d, "set:row-focus", ROW_W, ROW_H, ROW_H / 2.0, SHAPE_MARGIN, ShapeLook { fill: [1.0, 1.0, 1.0, 1.0], rim: 0.0, shadow: Some(FOCUS_SHADOW) }), SHAPE_MARGIN)
+            (Self::shape(d, "set:row-focus", ROW_W, ROW_H, ROW_H / 2.0, SHAPE_MARGIN, ShapeLook { fill: [0.84, 0.87, 0.92, 0.94], rim: 0.0, shadow: Some(FOCUS_SHADOW) }), SHAPE_MARGIN)
         } else {
             (Self::shape(d, "set:row", ROW_W, ROW_H, ROW_H / 2.0, 0.0, ShapeLook { fill: [1.0, 1.0, 1.0, 0.09], rim: 1.0, shadow: None }), 0.0)
         }
@@ -1967,14 +1969,17 @@ impl SettingsScreen {
             let plate = Self::row_plate(d, focused);
             Self::plate(d, plate, x, y, ROW_W, ROW_H, scale, a);
             let (cx, cy) = (x + ROW_W / 2.0, y + ROW_H / 2.0);
-            let at = |px: f32| cx + (px - cx) * scale;
-            let base = cy + (baseline(y, ROW_H, 32.0) - cy) * scale;
+            let (sw, sh) = (ROW_W * scale, ROW_H * scale);
+            d.hover_glow(cx - sw / 2.0, cy - sh / 2.0, sw, sh, (ROW_H / 2.0) * scale, focused, a);
+            let (px, py) = if focused { d.hover_parallax(cx, cy, sw, sh, 3.8, 1.8) } else { (0.0, 0.0) };
+            let at = |rx: f32| cx + (rx - cx) * scale + px;
+            let base = cy + (baseline(y, ROW_H, 32.0) - cy) * scale + py;
             let ink = if focused { FOCUS_INK } else { WHITE };
             let mut left = x + ROW_PAD;
             if ticks {
                 if row.ticked == Some(true) {
                     let tick = d.glyph(TICK, 30, 2.6);
-                    let (tx, ty) = (at(left), cy + (cy - 15.0 - cy) * scale);
+                    let (tx, ty) = (at(left), cy + (cy - 15.0 - cy) * scale + py);
                     d.inked_picture(tick, tx, ty, 30.0 * scale, 30.0 * scale, [ink[0], ink[1], ink[2], a * if focused { 1.0 } else { 0.94 }]);
                 }
                 left += 48.0;
@@ -1983,7 +1988,7 @@ impl SettingsScreen {
             if row.chevron {
                 let chevron = d.glyph(CHEVRON, 24, 3.1);
                 let colour = if focused { [FOCUS_INK[0], FOCUS_INK[1], FOCUS_INK[2], 0.45 * a] } else { [1.0, 1.0, 1.0, 0.5 * a] };
-                d.inked_picture(chevron, at(right - 14.0 - 5.0), cy - 12.0 * scale, 24.0 * scale, 24.0 * scale, colour);
+                d.inked_picture(chevron, at(right - 14.0 - 5.0), cy - 12.0 * scale + py, 24.0 * scale, 24.0 * scale, colour);
                 right -= 14.0 + 20.0;
             }
             let row_style = if focused { &ROW_FOCUS } else { &ROW_TEXT };
@@ -2045,15 +2050,17 @@ impl SettingsScreen {
             let lift = self.lift_of(r * 100 + c, now);
             let scale = 1.0 + (LIFT_PILL - 1.0) * lift;
             let plate = if focused {
-                (Self::shape(d, &format!("set:key-focus:{kw}"), kw, KEY_H, 20.0, SHAPE_MARGIN, ShapeLook { fill: [1.0, 1.0, 1.0, 1.0], rim: 0.0, shadow: Some(FOCUS_SHADOW) }), SHAPE_MARGIN)
+                (Self::shape(d, &format!("set:key-focus:{kw}"), kw, KEY_H, 20.0, SHAPE_MARGIN, ShapeLook { fill: [0.84, 0.87, 0.92, 0.94], rim: 0.0, shadow: Some(FOCUS_SHADOW) }), SHAPE_MARGIN)
             } else {
                 (Self::shape(d, &format!("set:key:{kw}"), kw, KEY_H, 20.0, 0.0, ShapeLook { fill: [1.0, 1.0, 1.0, 0.09], rim: 1.0, shadow: None }), 0.0)
             };
             Self::plate(d, plate, kx, ky, kw, KEY_H, scale, alpha);
+            let (cx, cy) = (kx + kw / 2.0, ky + KEY_H / 2.0);
+            let (sw, sh) = (kw * scale, KEY_H * scale);
+            d.hover_glow(cx - sw / 2.0, cy - sh / 2.0, sw, sh, 20.0 * scale, focused, alpha);
             let label = self.key_label(r, c);
             let style = if focused { &KEY_FOCUS } else { &KEY_TEXT };
             let w = self.measure(d, &label, style);
-            let (cx, cy) = (kx + kw / 2.0, ky + KEY_H / 2.0);
             Self::write_scaled(d, &label, style, cx - w / 2.0 * scale, cy + (baseline(ky, KEY_H, 28.0) - cy) * scale, scale, alpha * if focused { 1.0 } else { 0.94 });
         }
     }

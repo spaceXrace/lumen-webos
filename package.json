@@ -11,6 +11,9 @@
     "deploy:ntest": "sh tools/deploy_ntest.sh",
     "deploy:rtest": "sh tools/deploy_rtest.sh",
     "deploy:native": "sh tools/deploy_native.sh",
+    "dev:push": "sh tools/dev_push.sh",
+    "dev:ipk": "sh tools/dev_push.sh --ipk",
+    "dev:build": "sh tools/dev_push.sh --build-only",
     "push-font": "sh tools/push_sf_font.sh",
     "dev": "npm --prefix app run dev",
     "release": "LUMEN_PRIVATE=0 LUMEN_DEV=0 LUMEN_BUILD_DIR=release sh tools/build_native.sh"

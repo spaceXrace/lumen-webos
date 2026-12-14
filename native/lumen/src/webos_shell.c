@@ -11,18 +11,46 @@
 #include <wayland-webos-shell-client-protocol.h>
 
 enum { CLAIMED, NO_WAYLAND_INFO, NO_WEBOS_SHELL };
+enum { WINDOW_CARD = 0, WINDOW_OVERLAY = 1, WINDOW_TOPUI = 2 };
 
 static struct wl_webos_shell *webos_shell;
+static struct wl_compositor *shell_compositor;
+static struct wl_surface *claimed_wl_surface;
 static struct wl_webos_shell_surface *claimed_surface;
 static struct wl_display *claimed_display;
 
 static void shell_global(void *data, struct wl_registry *reg, uint32_t name, const char *iface, uint32_t version) {
     (void)data; (void)version;
     if (!strcmp(iface, "wl_webos_shell")) webos_shell = wl_registry_bind(reg, name, &wl_webos_shell_interface, 1);
+    if (!strcmp(iface, "wl_compositor")) shell_compositor = wl_registry_bind(reg, name, &wl_compositor_interface, 1);
 }
 static void shell_removed(void *data, struct wl_registry *reg, uint32_t name) { (void)data; (void)reg; (void)name; }
 
-int lumen_claim_window(SDL_Window *window, int overlay) {
+static void apply_window_mode(int mode) {
+    if (mode == WINDOW_TOPUI) {
+        wl_webos_shell_surface_set_property(claimed_surface, "_WEBOS_WINDOW_TYPE", "_WEBOS_WINDOW_TYPE_TOPUI");
+        wl_webos_shell_surface_set_property(claimed_surface, "_WEBOS_ACCESS_POLICY_KEYS_BACK", "false");
+        wl_webos_shell_surface_set_property(claimed_surface, "_WEBOS_ACCESS_POLICY_KEYS_EXIT", "false");
+        wl_webos_shell_surface_set_key_mask(claimed_surface, 0);
+        if (shell_compositor) {
+            struct wl_region *empty = wl_compositor_create_region(shell_compositor);
+            wl_surface_set_input_region(claimed_wl_surface, empty);
+            wl_region_destroy(empty);
+        }
+        wl_proxy_marshal((struct wl_proxy *)claimed_wl_surface, WL_SURFACE_SET_OPAQUE_REGION, NULL);
+    } else if (mode == WINDOW_OVERLAY) {
+        wl_webos_shell_surface_set_property(claimed_surface, "_WEBOS_WINDOW_TYPE", "_WEBOS_WINDOW_TYPE_OVERLAY");
+        wl_webos_shell_surface_set_property(claimed_surface, "_WEBOS_ACCESS_POLICY_KEYS_BACK", "true");
+        wl_webos_shell_surface_set_property(claimed_surface, "_WEBOS_ACCESS_POLICY_KEYS_EXIT", "true");
+        wl_webos_shell_surface_set_key_mask(claimed_surface, WL_WEBOS_SHELL_SURFACE_WEBOS_KEY_DEFAULT);
+        wl_surface_set_input_region(claimed_wl_surface, NULL);
+        wl_proxy_marshal((struct wl_proxy *)claimed_wl_surface, WL_SURFACE_SET_OPAQUE_REGION, NULL);
+    } else {
+        wl_webos_shell_surface_set_property(claimed_surface, "_WEBOS_ACCESS_POLICY_KEYS_BACK", "true");
+    }
+}
+
+int lumen_claim_window(SDL_Window *window, int mode) {
     SDL_SysWMinfo info;
     SDL_VERSION(&info.version);
     if (!SDL_GetWindowWMInfo(window, &info) || info.subsystem != SDL_SYSWM_WAYLAND) return NO_WAYLAND_INFO;
@@ -33,16 +61,22 @@ int lumen_claim_window(SDL_Window *window, int overlay) {
     wl_registry_destroy(registry);
     if (!webos_shell) return NO_WEBOS_SHELL;
     struct wl_webos_shell_surface *shell_surface = wl_webos_shell_get_shell_surface(webos_shell, info.info.wl.surface);
-    wl_webos_shell_surface_set_property(shell_surface, "_WEBOS_ACCESS_POLICY_KEYS_BACK", "true");
-    if (overlay) {
-        wl_webos_shell_surface_set_property(shell_surface, "_WEBOS_WINDOW_TYPE", "_WEBOS_WINDOW_TYPE_OVERLAY");
-        wl_webos_shell_surface_set_property(shell_surface, "_WEBOS_ACCESS_POLICY_KEYS_EXIT", "true");
-        wl_proxy_marshal((struct wl_proxy *)info.info.wl.surface, WL_SURFACE_SET_OPAQUE_REGION, NULL);
-    }
+    claimed_wl_surface = info.info.wl.surface;
     claimed_surface = shell_surface;
     claimed_display = info.info.wl.display;
+    apply_window_mode(mode);
     wl_display_flush(info.info.wl.display);
     return CLAIMED;
+}
+
+int lumen_set_window_type(int mode) {
+    if (!claimed_surface || !claimed_wl_surface || !claimed_display) return 0;
+    wl_webos_shell_surface_set_property(claimed_surface, "type_transitioning", "true");
+    apply_window_mode(mode);
+    wl_webos_shell_surface_set_property(claimed_surface, "type_transitioning", "false");
+    wl_surface_commit(claimed_wl_surface);
+    wl_display_flush(claimed_display);
+    return 1;
 }
 
 int lumen_shell_state(int state) {

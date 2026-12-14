@@ -812,6 +812,28 @@ impl Home {
         }
     }
 
+    pub fn toast_with_hold(&mut self, text: &str, hold_ms: f32, look: &crate::look::Look, now: u32) {
+        self.look_for_toast = look.clone();
+        match self.toast.as_mut() {
+            Some(showing) => {
+                if showing.current_or_next_text() != text {
+                    showing.replace(text, false, now);
+                }
+            }
+            None => self.toast = Some(crate::message::Message::new_with_hold(text, false, hold_ms, look, now)),
+        }
+    }
+
+    pub fn update_toast_text(&mut self, text: &str, look: &crate::look::Look, now: u32) {
+        if let Some(showing) = self.toast.as_mut() {
+            showing.update_text(text, look, now);
+        }
+    }
+
+    pub fn toast_text(&self) -> Option<&str> {
+        self.toast.as_ref().map(crate::message::Message::current_or_next_text)
+    }
+
     fn animate_to_state(&mut self, d: &Draw, was_lower: bool, was_shift: f32, now: u32) {
         let look = &d.look;
         let lower = self.lower();
@@ -1514,6 +1536,7 @@ impl Home {
         p.set3(c"u_shadow", shadow);
         p.set1(c"u_focus", focus);
         p.set1(c"u_wide", if tile.app.inside.is_some() || tile.app.id.starts_with(CHANNEL_PREFIX) { 1.0 } else { 0.0 });
+        p.set3(c"u_cursor", if focus > 0.001 { d.cursor_uniform() } else { [0.0, 0.0, 0.0] });
     }
 
     fn resting_tile(d: &mut Draw, tile: &mut Tile, icon: Tex, shade: f32) -> Tex {
@@ -2049,7 +2072,11 @@ impl Home {
     pub fn toast_over(&mut self, d: &mut Draw, now: u32) {
         unsafe {
             glEnable(GL_BLEND);
-            glBlendFuncSeparate(GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
+            if d.see_through {
+                glBlendFuncSeparate(GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+            } else {
+                glBlendFuncSeparate(GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
+            }
         }
         self.draw_toast(d, now);
     }

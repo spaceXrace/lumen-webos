@@ -903,7 +903,11 @@ impl App {
     fn key(&mut self, key: Key) {
         self.touched_at = ticks();
         self.panel_release_ok = false;
-        if self.quit_at.is_some() {
+        if self.draw.pointer.is_some() {
+            self.draw.pointer = None;
+            self.redraw = true;
+        }
+        if self.quit_at.is_some() || self.side == Some(side_apps::Side::Banner) {
             return;
         }
         if self.saver.is_some() {
@@ -951,6 +955,9 @@ impl App {
         self.cursor_hidden = hidden;
         if visible {
             self.scroll_cursor_anchor = None;
+        } else if self.draw.pointer.is_some() {
+            self.draw.pointer = None;
+            self.redraw = true;
         }
         #[cfg(feature = "webos")]
         unsafe {
@@ -977,7 +984,7 @@ impl App {
     fn pointer_moved(&mut self, x: i32, y: i32) {
         let now = ticks();
         self.touched_at = now;
-        if self.hidden || self.quit_at.is_some() || self.saver.is_some() || self.saver_at.is_some() {
+        if self.hidden || self.quit_at.is_some() || self.saver.is_some() || self.saver_at.is_some() || self.side == Some(side_apps::Side::Banner) {
             return;
         }
         let (dx, dy) = self.design_point(x, y);
@@ -995,10 +1002,10 @@ impl App {
             }
         }
         self.last_pointer = Some((dx, dy));
+        self.draw.pointer = Some((dx, dy));
         if self.side == Some(side_apps::Side::Dock) {
-            if self.home.point(&self.draw, dx, dy, now) {
-                self.redraw = true;
-            }
+            self.home.point(&self.draw, dx, dy, now);
+            self.redraw = true;
             return;
         }
         if self.guide.is_some() {
@@ -1006,9 +1013,8 @@ impl App {
             return;
         }
         if let Some(screen) = self.screen.as_mut() {
-            if screen.point(&self.draw, dx, dy, now) {
-                self.redraw = true;
-            }
+            screen.point(&self.draw, dx, dy, now);
+            self.redraw = true;
             return;
         }
         if let Some(lab) = self.lab.as_mut() {
@@ -1018,20 +1024,20 @@ impl App {
             return;
         }
         if let Some(panel) = self.panel.as_mut() {
-            if !self.panel_release_ok && !panel.closing() && panel.point(&self.draw, dx, dy, now) {
+            if !self.panel_release_ok && !panel.closing() {
+                panel.point(&self.draw, dx, dy, now);
                 self.redraw = true;
             }
             return;
         }
-        if self.home.point(&self.draw, dx, dy, now) {
-            self.redraw = true;
-        }
+        self.home.point(&self.draw, dx, dy, now);
+        self.redraw = true;
     }
 
     fn pointer_down(&mut self, x: i32, y: i32) {
         let now = ticks();
         self.touched_at = now;
-        if self.hidden || self.quit_at.is_some() || self.saver_at.is_some() {
+        if self.hidden || self.quit_at.is_some() || self.saver_at.is_some() || self.side == Some(side_apps::Side::Banner) {
             return;
         }
         if self.saver.is_some() {
@@ -1106,7 +1112,7 @@ impl App {
         let now = ticks();
         self.touched_at = now;
         self.panel_release_ok = false;
-        if y == 0 || self.hidden || self.quit_at.is_some() || self.saver_at.is_some() {
+        if y == 0 || self.hidden || self.quit_at.is_some() || self.saver_at.is_some() || self.side == Some(side_apps::Side::Banner) {
             return;
         }
         if let Some(screen) = self.screen.as_mut() {
@@ -1145,7 +1151,7 @@ impl App {
     }
 
     fn ok_down(&mut self) {
-        if self.held_since.is_some() || self.panel_release_ok {
+        if self.held_since.is_some() || self.panel_release_ok || self.side == Some(side_apps::Side::Banner) {
             return;
         }
         if self.panel_waits_for_ok_release() {
@@ -1267,6 +1273,7 @@ impl App {
     fn window_event(&mut self, event: u8) {
         match event {
             SDL_WINDOWEVENT_FOCUS_LOST if self.alone => note!("focus lost: the screensaver stays until a key"),
+            SDL_WINDOWEVENT_FOCUS_LOST if self.side == Some(side_apps::Side::Banner) => note!("focus lost: the banner stays until it finishes"),
             SDL_WINDOWEVENT_FOCUS_LOST => {
                 self.panel_release_ok = false;
                 self.restore_cursor();
@@ -1303,6 +1310,9 @@ impl App {
     fn draw_frame(&mut self, now: u32) {
         if self.saver.is_some() {
             return self.draw_saver(now);
+        }
+        if self.side == Some(side_apps::Side::Banner) {
+            return self.draw_banner(now);
         }
         if self.side == Some(side_apps::Side::Dock) {
             return self.home.draw_dock(&mut self.draw, now);
@@ -1419,6 +1429,9 @@ impl App {
         }
         if let Some(guide) = &self.guide {
             return guide.moving(now) || self.home.toast_showing();
+        }
+        if self.side == Some(side_apps::Side::Banner) {
+            return self.home.toast_showing();
         }
         if self.side == Some(side_apps::Side::Dock) {
             return self.home.moving(now);
@@ -1627,13 +1640,16 @@ fn run() -> i32 {
     let side = if alone { None } else { side_apps::side_of(&args) };
     let over_live_tv = side == Some(side_apps::Side::Guide);
     let overlay = alone || side.is_some();
+    let window_mode: c_int = if side == Some(side_apps::Side::Banner) { 2 } else if overlay { 1 } else { 0 };
 
     let (window, context, app_dir);
     let (mut screen_w, mut screen_h) = (0, 0);
     unsafe {
         lumen_abi_checked();
-        SDL_SetHint(c"SDL_WEBOS_ACCESS_POLICY_KEYS_BACK".as_ptr(), c"true".as_ptr());
-        if overlay {
+        if window_mode != 2 {
+            SDL_SetHint(c"SDL_WEBOS_ACCESS_POLICY_KEYS_BACK".as_ptr(), c"true".as_ptr());
+        }
+        if window_mode == 1 {
             SDL_SetHint(c"SDL_WEBOS_ACCESS_POLICY_KEYS_EXIT".as_ptr(), c"true".as_ptr());
         }
         if bus::start(&side_apps::bus_name(&args)) {
@@ -1683,7 +1699,7 @@ fn run() -> i32 {
             return 1;
         }
         #[cfg(feature = "webos")]
-        match lumen_claim_window(window, overlay as c_int) {
+        match lumen_claim_window(window, window_mode) {
             1 => note!("window: no wayland info"),
             2 => note!("window: no wl_webos_shell"),
             _ => {}

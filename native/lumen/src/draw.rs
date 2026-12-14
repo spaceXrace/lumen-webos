@@ -29,6 +29,8 @@ pub struct Programs {
     pub dim: Program,
     pub fill: Program,
     pub spin: Program,
+    pub hover_glow: Program,
+    pub slider: Program,
 }
 
 #[derive(Clone, Copy)]
@@ -122,6 +124,7 @@ pub struct Draw {
     pub app_dir: String,
     pub glass_backdrop: Tex,
     pub veil_backdrop: Tex,
+    pub pointer: Option<(f32, f32)>,
     measures: HashMap<String, (f32, f32, f32)>,
     fits: HashMap<String, String>,
 }
@@ -181,6 +184,8 @@ impl Draw {
             dim: Program::new("dim", shaders::DIM_FRAGMENT),
             fill: Program::new("fill", shaders::FILL_FRAGMENT),
             spin: Program::new("spin", shaders::SPIN_FRAGMENT),
+            hover_glow: Program::new("hover glow", shaders::HOVER_GLOW_FRAGMENT),
+            slider: Program::new("slider", shaders::SLIDER_FRAGMENT),
         };
         let compiled = began.elapsed().as_millis();
         let fonts = Fonts::new(app_dir);
@@ -196,6 +201,7 @@ impl Draw {
             app_dir: app_dir.to_string(),
             glass_backdrop: Tex::default(),
             veil_backdrop: Tex::default(),
+            pointer: None,
             measures: HashMap::new(),
             fits: HashMap::new(),
         }
@@ -361,6 +367,49 @@ impl Draw {
         self.gfx.quad(p, x, y, w, h);
     }
 
+    pub fn cursor_uniform(&self) -> [f32; 3] {
+        match self.pointer {
+            Some((x, y)) => [x, y, 1.0],
+            None => [0.0, 0.0, 0.0],
+        }
+    }
+
+    pub fn hover_parallax(&self, cx: f32, cy: f32, w: f32, h: f32, max_x: f32, max_y: f32) -> (f32, f32) {
+        let Some((px, py)) = self.pointer else { return (0.0, 0.0) };
+        let (hw, hh) = ((w * 0.5).max(1.0), (h * 0.5).max(1.0));
+        let (nx, ny) = ((px - cx) / hw, (py - cy) / hh);
+        if nx.abs() > 1.25 || ny.abs() > 1.25 {
+            return (0.0, 0.0);
+        }
+        let fade = 1.0 - ((nx.abs().max(ny.abs()) - 0.9) / 0.35).clamp(0.0, 1.0);
+        (nx.clamp(-1.0, 1.0) * max_x * fade, ny.clamp(-1.0, 1.0) * max_y * fade)
+    }
+
+    pub fn hover_glow(&self, x: f32, y: f32, w: f32, h: f32, radius: f32, focused: bool, alpha: f32) {
+        if alpha <= 0.004 || (!focused && self.pointer.is_none()) {
+            return;
+        }
+        let p = &self.p.hover_glow;
+        p.activate();
+        p.set4(c"u_box", x, y, w, h);
+        p.set1(c"u_radius", radius);
+        p.set3(c"u_cursor", self.cursor_uniform());
+        p.set2(c"u_state", if focused { 1.0 } else { 0.0 }, alpha);
+        self.gfx.quad(p, x, y, w, h);
+    }
+
+    pub fn slider(&self, x: f32, y: f32, w: f32, h: f32, fill: f32, focus: f32, pulse: f32, alpha: f32) {
+        if alpha <= 0.004 {
+            return;
+        }
+        let p = &self.p.slider;
+        p.activate();
+        p.set4(c"u_box", x, y, w, h);
+        p.set4(c"u_slider", fill.clamp(0.0, 1.0), focus.clamp(0.0, 1.0), pulse.clamp(0.0, 1.0), alpha);
+        p.set3(c"u_cursor", self.cursor_uniform());
+        self.gfx.quad(p, x, y, w, h);
+    }
+
     pub fn glass(&self, g: &Glass) {
         self.glass_bent(g, 0.5, 1.0);
     }
@@ -380,6 +429,7 @@ impl Draw {
         let [lx, ly] = self.light();
         p.set4(c"u_light", lx, ly, self.look.specular, self.look.button_colour_rims);
         p.set2(c"u_side", self.look.side_width, self.look.side_bend);
+        p.set3(c"u_cursor", self.cursor_uniform());
         self.gfx.quad(p, g.x - GLASS_SHADOW_SIDE, g.y - GLASS_SHADOW_ABOVE, g.w + 2.0 * GLASS_SHADOW_SIDE, g.h + GLASS_SHADOW_ABOVE + GLASS_SHADOW_BELOW);
     }
 
@@ -429,6 +479,7 @@ impl Draw {
         let [lx, ly] = self.light();
         p.set4(c"u_light", lx, ly, self.look.specular, self.look.button_colour_rims);
         p.set2(c"u_side", self.look.side_width, self.look.side_bend);
+        p.set3(c"u_cursor", self.cursor_uniform());
         let margin = 30.0;
         self.gfx.quad(p, x0 - margin, y0 - margin, x1 - x0 + 2.0 * margin, y1 - y0 + 2.0 * margin);
     }

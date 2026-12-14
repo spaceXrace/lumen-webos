@@ -10,6 +10,8 @@ pub const OVERLAY_APP_ID: &str = "com.samrenfrew.lumen.native.overlay";
 const OVERLAY_PROGRAM: &str = "lumen-overlay";
 pub const IDLE_CLOSE_MS: u32 = 30_000;
 pub const CLOSE_AFTER_MS: u32 = 400;
+const BANNER_HOLD_MS: f32 = 2800.0;
+const BANNER_CLOSE_MS: u32 = 50;
 const QUICK_GLASS_RGB: [u8; 3] = [40, 44, 58];
 const SHADE_W: f32 = 900.0;
 const SHADE_H: f32 = 760.0;
@@ -21,6 +23,7 @@ pub enum Side {
     Guide,
     Quick,
     Dock,
+    Banner,
 }
 
 impl Side {
@@ -29,6 +32,7 @@ impl Side {
             Side::Guide => "overlay guide",
             Side::Quick => "overlay quick",
             Side::Dock => "overlay dock",
+            Side::Banner => "overlay banner",
         }
     }
 
@@ -40,6 +44,7 @@ pub enum Mode {
     Quick,
     Saver,
     Dock,
+    Banner,
 }
 
 pub fn mode_of(args: &[String]) -> Option<Mode> {
@@ -55,6 +60,7 @@ pub fn mode_of(args: &[String]) -> Option<Mode> {
         Some("quick") => Some(Mode::Quick),
         Some("saver") => Some(Mode::Saver),
         Some("dock") => Some(Mode::Dock),
+        Some("banner") => Some(Mode::Banner),
         _ => None,
     };
     asked.or(match (program, launched_as) {
@@ -80,6 +86,7 @@ pub fn side_of(args: &[String]) -> Option<Side> {
         Mode::Guide => Some(Side::Guide),
         Mode::Quick => Some(Side::Quick),
         Mode::Dock => Some(Side::Dock),
+        Mode::Banner => Some(Side::Banner),
         Mode::Saver => None,
     }
 }
@@ -89,6 +96,7 @@ pub fn switches_to(now: Side, parameters: &Value) -> Option<Side> {
         "guide" => Side::Guide,
         "quick" => Side::Quick,
         "dock" => Side::Dock,
+        "banner" => Side::Banner,
         _ => return None,
     };
     (asked != now).then_some(asked)
@@ -130,6 +138,46 @@ fn shade(d: &mut Draw) -> Tex {
     picture
 }
 
+fn input_name(app_id: &str) -> String {
+    if let Some(n) = app_id.strip_prefix("com.webos.app.hdmi").filter(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit())) {
+        return format!("HDMI {n}");
+    }
+    if let Some(rest) = app_id.strip_prefix("com.webos.app.externalinput.") {
+        if let Some(n) = rest.strip_prefix("av").filter(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit())) {
+            return format!("AV {n}");
+        }
+        if rest == "component" {
+            return "Component".to_string();
+        }
+    }
+    String::new()
+}
+
+fn banner_input(parameters: &Value) -> (String, Option<String>) {
+    let app_id = parameters["appId"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    let label = parameters["label"].as_str().map(str::trim).unwrap_or("");
+    if !label.is_empty() {
+        return (label.to_string(), app_id);
+    }
+    let fallback = app_id.as_deref().map(input_name).unwrap_or_default();
+    (fallback, app_id)
+}
+
+fn resolve_banner_label(app_id: String) {
+    crate::inputs::read(move |res| {
+        let Ok(list) = res else { return };
+        let Some(label) = list.iter().find(|input| input.app_id == app_id).map(|input| input.label.clone()).filter(|label| !label.is_empty()) else {
+            return;
+        };
+        crate::post(move |app| {
+            if app.side == Some(Side::Banner) {
+                app.home.update_toast_text(&label, &app.draw.look, crate::ticks());
+                app.redraw = true;
+            }
+        });
+    });
+}
+
 impl App {
     pub(crate) fn start_side(&mut self, side: Side, launch: &Value) {
         if let Some(text) = store::read(SETTINGS_FILE) {
@@ -147,27 +195,59 @@ impl App {
         self.open_side(side, &launch["parameters"]);
     }
 
+    fn ensure_glass_backdrop(&mut self) {
+        if self.draw.glass_backdrop.tex == 0 {
+            let glass = QUICK_GLASS_RGB.iter().chain(&[255]).copied().cycle().take(4 * 4 * 4).collect::<Vec<u8>>();
+            self.draw.glass_backdrop = self.draw.gfx.upload_rgba(&glass, 4, 4);
+        }
+    }
+
+    fn sync_window_type(&self, topui: bool) {
+        #[cfg(feature = "webos")]
+        unsafe {
+            lumen_set_window_type(if topui { 2 } else { 1 });
+        }
+        #[cfg(not(feature = "webos"))]
+        let _ = topui;
+    }
+
     fn open_side(&mut self, side: Side, parameters: &Value) {
         self.side = Some(side);
         self.over_live_tv = side == Side::Guide;
-        self.draw.see_through = side == Side::Quick;
+        self.draw.see_through = matches!(side, Side::Quick | Side::Banner);
         match side {
             Side::Guide => {
                 self.live.load_kept();
                 self.open_guide(parameters["view"].as_str() == Some("full"));
             }
             Side::Quick => {
-                let glass = QUICK_GLASS_RGB.iter().chain(&[255]).copied().cycle().take(4 * 4 * 4).collect::<Vec<u8>>();
-                self.draw.glass_backdrop = self.draw.gfx.upload_rgba(&glass, 4, 4);
+                self.ensure_glass_backdrop();
                 let sound = crate::control_center::SoundConfig::from_settings(&self.settings);
                 self.panel = Some(ControlCenter::quick(sound, &self.draw.look, ticks()));
             }
             Side::Dock => self.open_dock(parameters["app"].as_str()),
+            Side::Banner => {
+                let (label, app_id) = banner_input(parameters);
+                if label.is_empty() {
+                    note!("overlay banner: empty label, closing");
+                    self.running = false;
+                    return;
+                }
+                self.ensure_glass_backdrop();
+                self.home.reduce_motion = self.settings.reduce_motion;
+                self.home.toast_with_hold(&label, BANNER_HOLD_MS, &self.draw.look, ticks());
+                note!("overlay banner: {}", label);
+                if let Some(app_id) = app_id {
+                    resolve_banner_label(app_id);
+                }
+            }
         }
         self.redraw = true;
     }
 
     fn switch_side(&mut self, to: Side, parameters: &Value) {
+        let was_banner = self.side == Some(Side::Banner);
+        let to_banner = to == Side::Banner;
         note!("relaunch {}: switching from {} to {}", parameters, self.side.map_or("", Side::name), to.name());
         if self.guide.take().is_some() {
             self.live.guide_opened(false, &self.settings, crate::clock::unix_now());
@@ -175,10 +255,14 @@ impl App {
         self.panel = None;
         self.panel_release_ok = false;
         self.quit_at = None;
+        if was_banner != to_banner {
+            self.sync_window_type(to_banner);
+        }
         self.open_side(to, parameters);
     }
 
     pub(crate) fn become_saver(&mut self, parameters: &Value) {
+        let was_banner = self.side == Some(Side::Banner);
         note!("relaunch {}: switching from {} to the screensaver", parameters, self.side.map_or("", Side::name));
         if self.guide.take().is_some() {
             self.live.guide_opened(false, &self.settings, crate::clock::unix_now());
@@ -189,6 +273,9 @@ impl App {
         self.side = None;
         self.over_live_tv = false;
         self.alone = true;
+        if was_banner {
+            self.sync_window_type(false);
+        }
         self.home = crate::home::Home::new();
         self.start_alone();
     }
@@ -215,6 +302,28 @@ impl App {
         if asked_to_stay_hidden(parameters) {
             return note!("relaunch {}: hidden start while up, left as it is", parameters);
         }
+        if parameters["mode"].as_str() == Some("banner") {
+            let (label, app_id) = banner_input(parameters);
+            if label.is_empty() {
+                return;
+            }
+            if self.side == Some(Side::Banner) {
+                self.quit_at = None;
+                if self.home.toast_text() != Some(label.as_str()) {
+                    note!("overlay banner: updating to {}", label);
+                    self.home.toast_with_hold(&label, BANNER_HOLD_MS, &self.draw.look, ticks());
+                    self.redraw = true;
+                }
+                if let Some(app_id) = app_id {
+                    resolve_banner_label(app_id);
+                }
+                return;
+            }
+            if self.quit_at.is_some() {
+                return self.switch_side(Side::Banner, parameters);
+            }
+            return note!("relaunch {}: active {} open, ignoring banner", parameters, self.side.map_or("", Side::name));
+        }
         if parameters["mode"].as_str() == Some("saver") {
             return self.become_saver(parameters);
         }
@@ -240,6 +349,13 @@ impl App {
             }
             return Some(left as u32);
         }
+        if self.side == Some(Side::Banner) {
+            if !self.home.toast_showing() {
+                self.quit_at = Some(now.wrapping_add(BANNER_CLOSE_MS));
+                return Some(BANNER_CLOSE_MS);
+            }
+            return None;
+        }
         let idle = now.wrapping_sub(self.touched_at);
         let idle_close_ms = match self.side? {
             Side::Dock if self.settings.dock_hide_seconds == 0 => return None,
@@ -252,6 +368,19 @@ impl App {
             return Some(CLOSE_AFTER_MS);
         }
         Some(idle_close_ms - idle)
+    }
+
+    pub(crate) fn draw_banner(&mut self, now: u32) {
+        self.draw.pictures.next_frame();
+        self.draw.gfx.into_screen();
+        unsafe {
+            glClearColor(0.0, 0.0, 0.0, 0.0);
+            glClear(GL_COLOR_BUFFER_BIT);
+        }
+        self.home.toast_over(&mut self.draw, now);
+        if !self.home.toast_showing() && self.quit_at.is_none() {
+            self.quit_at = Some(now.wrapping_add(BANNER_CLOSE_MS));
+        }
     }
 
     pub(crate) fn draw_quick(&mut self, now: u32) {

@@ -106,6 +106,7 @@ pub fn leaving(half_w: f32, look: &Look) -> Vec<Frame> {
 pub struct Message {
     pub text: String,
     pub error: bool,
+    hold_ms: f32,
     start: u32,
     leave_at: u32,
     out: Option<(u32, Vec<Frame>)>,
@@ -118,13 +119,32 @@ fn since(now: u32, start: u32) -> f32 {
 
 impl Message {
     pub fn new(text: &str, error: bool, look: &Look, now: u32) -> Message {
-        Message { text: text.to_string(), error, start: now, leave_at: now.wrapping_add((look.msg_fall_ms + look.msg_hold_ms) as u32), out: None, next: None }
+        Self::new_with_hold(text, error, look.msg_hold_ms, look, now)
+    }
+
+    pub fn new_with_hold(text: &str, error: bool, hold_ms: f32, look: &Look, now: u32) -> Message {
+        Message { text: text.to_string(), error, hold_ms, start: now, leave_at: now.wrapping_add((look.msg_fall_ms + hold_ms) as u32), out: None, next: None }
+    }
+
+    pub fn current_or_next_text(&self) -> &str {
+        self.next.as_ref().map_or(self.text.as_str(), |(t, _)| t.as_str())
     }
 
     pub fn replace(&mut self, text: &str, error: bool, now: u32) {
         self.next = Some((text.to_string(), error));
         if since(now, self.leave_at) < 0.0 {
             self.leave_at = now;
+        }
+    }
+
+    pub fn update_text(&mut self, text: &str, look: &Look, now: u32) {
+        if self.current_or_next_text() == text {
+            return;
+        }
+        if self.out.is_none() && since(now, self.start) < look.msg_fall_ms + look.msg_ink_wait_ms {
+            self.text = text.to_string();
+        } else {
+            self.replace(text, false, now);
         }
     }
 
@@ -157,7 +177,8 @@ impl Message {
 
     fn after(&mut self, half_w: f32, look: &Look, reduce_motion: bool, now: u32) -> Option<(Frame, f32)> {
         let (text, error) = self.next.take()?;
-        *self = Message::new(&text, error, look, now);
+        let hold_ms = self.hold_ms;
+        *self = Message::new_with_hold(&text, error, hold_ms, look, now);
         self.frame(half_w, look, reduce_motion, now)
     }
 }
