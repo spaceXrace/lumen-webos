@@ -570,10 +570,13 @@ except Exception:
 want = dict(binds)
 if unfuck:
     want['113'] = {'action': 'disable'}
+    want['114'] = {'action': 'exec', 'command': "luna-send -n 1 luna://com.webos.audio/volumeDown '{}'"}
     want['428'] = {'action': 'exec', 'command': 'sh ' + mute_sh}
 else:
     if want.get('113') in ({'action': 'disable'}, {'action': 'ignore'}):
         want.pop('113', None)
+    if isinstance(want.get('114'), dict) and 'com.webos.audio/volumeDown' in str(want['114'].get('command', '')):
+        want.pop('114', None)
     if isinstance(want.get('428'), dict) and mute_sh in str(want['428'].get('command', '')):
         want.pop('428', None)
 try:
@@ -605,9 +608,11 @@ PY
       var want = Object.assign({}, binds);
       if (unfuck) {
         want["113"] = { action: "disable" };
+        want["114"] = { action: "exec", command: "luna-send -n 1 luna://com.webos.audio/volumeDown '{}'" };
         want["428"] = { action: "exec", command: "sh " + muteSh };
       } else {
         if (want["113"] && (want["113"].action === "disable" || want["113"].action === "ignore") && Object.keys(want["113"]).length === 1) delete want["113"];
+        if (want["114"] && String(want["114"].command || "").indexOf("com.webos.audio/volumeDown") !== -1) delete want["114"];
         if (want["428"] && String(want["428"].command || "").indexOf(muteSh) !== -1) delete want["428"];
       }
       var appBinds = {};
