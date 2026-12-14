@@ -175,6 +175,8 @@
   var clockOnly = false;
   var noSignalMode = false;
   var driftStep = 0;
+  var startedAt = Date.now();
+  var wasVisible = !document.hidden;
 
   function myAppId() {
     try {
@@ -409,10 +411,20 @@
     try { window.close(); } catch (e) {}
   }
 
-  document.addEventListener("keydown", function () { closeNow(); });
-  document.addEventListener("mousedown", function () { closeNow(); });
+  document.addEventListener("keydown", function () {
+    if (Date.now() - startedAt < 1500) return;
+    closeNow();
+  });
+  document.addEventListener("mousedown", function () {
+    if (Date.now() - startedAt < 1500) return;
+    closeNow();
+  });
   document.addEventListener("visibilitychange", function () {
-    if (document.hidden) closeNow();
+    if (!document.hidden) {
+      wasVisible = true;
+      return;
+    }
+    if (wasVisible && Date.now() - startedAt > 1500) closeNow();
   });
   document.addEventListener("webOSRelaunch", function (e) {
     if (e && e.detail && e.detail.close) {
@@ -433,8 +445,10 @@
         if (res && Array.isArray(res.video)) {
           for (var i = 0; i < res.video.length; i++) {
             var v = res.video[i];
-            if (v && v.appId && v.appId !== myAppId() && v.appId !== "com.webos.app.screensaver" && v.appId !== "com.webos.app.videoads") {
-              if (v.sinkType !== "MAIN" || v.sourcePort === undefined) busy = true;
+            var aid = (v && v.appId) ? String(v.appId) : "";
+            var w = (v && v.videoInfo && v.videoInfo.width) ? Number(v.videoInfo.width) : 0;
+            if (aid && w > 0 && aid !== myAppId() && aid !== "com.webos.app.screensaver" && aid !== "com.webos.app.videoads" && aid.indexOf("com.webos.app.hdmi") !== 0) {
+              busy = true;
             }
           }
         }
@@ -451,6 +465,8 @@
 
   function boot() {
     applyNoSignal(parseLaunchParams());
+    applyOpacity();
+    updateClock();
     // Prevent webOS 25/26 from ending the screensaver when video starts
     luna("luna://com.webos.service.screenmanager/setScreenSaverMode", { appId: myAppId(), mode: "manual" });
     fetchJson("config/aerial.json", function (saved) {

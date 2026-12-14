@@ -365,9 +365,9 @@ pub fn options(config: &Value, facts: &Facts) -> Vec<Opt> {
         Test::Idle if immich.ready => "Connected",
         Test::Idle => "Not connected",
     };
-    r.action("immich-test", Group::Photos, "Test connection", "Checks the address and the key with your server. When it passes, Lumen saves them on the TV and your Immich photos can be the wallpaper and the screensaver.".into(), tested.into());
+    r.action("immich-test", Group::Photos, "Test connection", "Checks the address and the key with your server. When it passes, Lumen saves them on the TV and your Immich photos can be used for the home screen wallpaper.".into(), tested.into());
     if immich.ready {
-        r.counted("immich-recent-days", Group::Photos, "Recent photos from", "How far back the Recent and Recent, with people sources reach, for the wallpaper and the screensaver.", words(&["Last month", "Last 3 months", "Last 6 months", "Last year"]), &[30.0, 90.0, 180.0, 365.0], "immichRecentDays", 180.0);
+        r.counted("immich-recent-days", Group::Photos, "Recent photos from", "How far back the Recent and Recent, with people sources reach for the home screen wallpaper.", words(&["Last month", "Last 3 months", "Last 6 months", "Last year"]), &[30.0, 90.0, 180.0, 365.0], "immichRecentDays", 180.0);
     }
 
     r.named("clock-format", Group::Region, "Clock", "Auto follows the TV's own 12/24-hour setting. Choose 12-hour or 24-hour to override it.", &["Auto", "12-hour", "24-hour"], &["auto", "12h", "24h"], "clockFormat", "auto");

@@ -453,20 +453,16 @@ aerial_stage_dir () {
   cat > "$dir/appinfo.json" <<EOF
 {
   "id": "$app_id",
-  "version": "1.0.0",
-  "vendor": "Lumen",
+  "version": "3.0.2",
+  "vendor": "LG Electronics, Inc.",
   "type": "web",
   "main": "aerial.html",
   "title": "Screen Saver",
   "icon": "",
-  "bgColor": "#000000",
-  "resolution": "1920x1080",
   "visible": false,
-  "transparent": false,
+  "supportRollingScreenMode": true,
   "defaultWindowType": "screenSaver",
   "noSplashOnLaunch": true,
-  "spinnerOnLaunch": false,
-  "disableBackHistoryAPI": true,
   "requiredPermissions": ["all"]
 }
 EOF
@@ -479,14 +475,15 @@ aerial_on () {
   [ -f "$BLOCK_SCHEMA" ] || { say "aerial: this TV has no blockSystemApp"; return 1; }
   [ -d "$LGSAVER_DIR" ] || { say "aerial: no $LGSAVER_DIR on this TV"; return 1; }
   rm -f "$HH/ambient-screensaver" "$HH/no-screensaver" "$SAVER_FLAG"
+  $LUNA -n 1 luna://com.webos.applicationManager/closeByAppId "{\"id\":\"$LGSAVER\"}" >/dev/null 2>&1
   if saver_mounted; then umount "$LGSAVER_DIR" 2>/dev/null || umount -l "$LGSAVER_DIR" 2>/dev/null; fi
   aerial_stage_dir "$AERIAL_COPY" "$LGSAVER" || { say "aerial: could not stage screensaver"; return 1; }
   aerial_mounted || mount --bind "$AERIAL_COPY" "$LGSAVER_DIR" || { say "aerial: mount failed"; return 1; }
-  [ "$(sam_type "$LGSAVER")" = web ] || reread "$LGSAVER"
+  reread "$LGSAVER"
   if [ -d "$LGVIDEOADS_DIR" ]; then
     aerial_stage_dir "$AERIAL_VIDEOCOPY" "$LGVIDEOADS" && {
       videoads_mounted || mount --bind "$AERIAL_VIDEOCOPY" "$LGVIDEOADS_DIR" 2>/dev/null
-      [ "$(sam_type "$LGVIDEOADS")" = web ] || reread "$LGVIDEOADS"
+      reread "$LGVIDEOADS"
     }
   fi
   touch "$AERIAL_FLAG"; sync
@@ -523,7 +520,7 @@ aerial_sync_config () {
 aerial_test () {
   if ! aerial_mounted; then aerial_on || return 1; fi
   aerial_sync_config
-  $LUNA -n 1 luna://com.webos.applicationManager/launch "{\"id\":\"$LGSAVER\"}" >/dev/null 2>&1
+  (sleep 0.6 2>/dev/null || sleep 1; $LUNA -n 1 luna://com.webos.applicationManager/launch "{\"id\":\"$LGSAVER\"}" >/dev/null 2>&1) </dev/null >/dev/null 2>&1 &
   say "Launching Aerial screensaver"
 }
 

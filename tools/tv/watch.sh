@@ -585,16 +585,31 @@ while true; do
       case "$app" in
         com.webos.app.hdmi*)
           inp_info=$(luna-send -n 1 luna://com.webos.service.eim/getAllInputStatus '{}' </dev/null 2>/dev/null)
-          sig=$(python3 - "$app" "$inp_info" <<'PY' 2>/dev/null
+          vo_info=$(luna-send -n 1 luna://com.webos.service.videooutput/getStatus '{}' </dev/null 2>/dev/null)
+          sig=$(python3 - "$app" "$inp_info" "$vo_info" <<'PY' 2>/dev/null
 import json, sys
-app_id, raw = sys.argv[1], sys.argv[2]
+app_id, raw_inp, raw_vo = sys.argv[1], sys.argv[2], sys.argv[3]
+connected = True
+label = ''
 try:
-    for d in json.loads(raw).get('devices', []):
+    for d in json.loads(raw_inp).get('devices', []):
         if d.get('appId') == app_id:
-            print(('1' if d.get('connected') else '0') + '|' + (d.get('label') or ''))
+            connected = bool(d.get('connected'))
+            label = d.get('label') or ''
             break
 except Exception:
     pass
+has_video = False
+try:
+    for v in json.loads(raw_vo).get('video', []):
+        vi = v.get('videoInfo') or {}
+        if int(vi.get('width') or 0) > 0:
+            has_video = True
+            break
+except Exception:
+    has_video = connected
+active = connected and has_video
+print(('1' if active else '0') + '|' + label)
 PY
 )
           conn=${sig%%|*}
