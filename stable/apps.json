@@ -15,18 +15,18 @@
       "manifestUrl": "https://raw.githubusercontent.com/spaceXrace/lumen-webos/hbc-repo/stable/com.samrenfrew.lumen.native.manifest.json",
       "manifest": {
         "id": "com.samrenfrew.lumen.native",
-        "version": "3.2.8",
+        "version": "3.2.9",
         "type": "native",
         "title": "Lumen Native",
         "appDescription": "A tvOS-style native home screen and launcher for rooted LG webOS TVs (spaceXrace fork).",
         "iconUri": "https://raw.githubusercontent.com/spaceXrace/lumen-webos/hbc-repo/stable/com.samrenfrew.lumen.native.png",
         "sourceUrl": "https://github.com/spaceXrace/lumen-webos",
         "rootRequired": true,
-        "ipkUrl": "https://github.com/spaceXrace/lumen-webos/releases/download/v3.2.8/com.samrenfrew.lumen.native_3.2.8_arm.ipk",
+        "ipkUrl": "https://github.com/spaceXrace/lumen-webos/releases/download/v3.2.9/com.samrenfrew.lumen.native_3.2.9_arm.ipk",
         "ipkHash": {
-          "sha256": "e14e63686a809d56a364c62af32fdb3f88bdc63f1f3967c9b29f54ca5f2c8aaa"
+          "sha256": "23eb23d30d9a9780bc64a848d8c2aa33ec8634694767cedca3c47a91449469f1"
         },
-        "ipkSize": 1903738
+        "ipkSize": 1903902
       },
       "pool": "main",
       "shortDescription": "A tvOS-style native home screen and launcher for rooted LG webOS TVs (spaceXrace fork)."
@@ -38,18 +38,18 @@
       "manifestUrl": "https://raw.githubusercontent.com/spaceXrace/lumen-webos/hbc-repo/stable/com.samrenfrew.lumen.native.overlay.manifest.json",
       "manifest": {
         "id": "com.samrenfrew.lumen.native.overlay",
-        "version": "3.2.8",
+        "version": "3.2.9",
         "type": "native",
         "title": "Lumen Overlay",
         "appDescription": "Overlay companion for Lumen Native: Live TV Guide, Quick Settings, Screensaver, and Dock (spaceXrace fork).",
         "iconUri": "https://raw.githubusercontent.com/spaceXrace/lumen-webos/hbc-repo/stable/com.samrenfrew.lumen.native.overlay.png",
         "sourceUrl": "https://github.com/spaceXrace/lumen-webos",
         "rootRequired": true,
-        "ipkUrl": "https://github.com/spaceXrace/lumen-webos/releases/download/v3.2.8/com.samrenfrew.lumen.native.overlay_3.2.8_arm.ipk",
+        "ipkUrl": "https://github.com/spaceXrace/lumen-webos/releases/download/v3.2.9/com.samrenfrew.lumen.native.overlay_3.2.9_arm.ipk",
         "ipkHash": {
-          "sha256": "02a23d5e3210d900d52d90715d0af20120fba6cc4f68ebf2608f39f033a4f717"
+          "sha256": "e57d42ee2adb8c41326a3f71f2f365d6cecfe94703b2d9e37b72bacdff8fcc51"
         },
-        "ipkSize": 1422528
+        "ipkSize": 1422520
       },
       "pool": "main",
       "shortDescription": "Overlay companion for Lumen Native: Live TV Guide, Quick Settings, Screensaver, and Dock (spaceXrace fork)."
