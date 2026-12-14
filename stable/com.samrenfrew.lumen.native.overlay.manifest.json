@@ -1,15 +1,15 @@
 {
   "id": "com.samrenfrew.lumen.native.overlay",
-  "version": "3.3.0",
+  "version": "3.3.1",
   "type": "native",
   "title": "Lumen Overlay",
   "appDescription": "Overlay companion for Lumen Native: Live TV Guide, Quick Settings, Screensaver, and Dock (spaceXrace fork).",
   "iconUri": "https://raw.githubusercontent.com/spaceXrace/lumen-webos/hbc-repo/stable/com.samrenfrew.lumen.native.overlay.png",
   "sourceUrl": "https://github.com/spaceXrace/lumen-webos",
   "rootRequired": true,
-  "ipkUrl": "https://github.com/spaceXrace/lumen-webos/releases/download/v3.3.0/com.samrenfrew.lumen.native.overlay_3.3.0_arm.ipk",
+  "ipkUrl": "https://github.com/spaceXrace/lumen-webos/releases/download/v3.3.1/com.samrenfrew.lumen.native.overlay_3.3.1_arm.ipk",
   "ipkHash": {
-    "sha256": "598a2ad16ec6bf3c294a4d76f19fa7888b3542d9727ca3a6d4b91ade23881c5d"
+    "sha256": "8e721ba0550190686e4e5e8168ff90110fca87ff221ec14e15bcc21f2abad29e"
   },
-  "ipkSize": 1432142
+  "ipkSize": 1432494
 }
