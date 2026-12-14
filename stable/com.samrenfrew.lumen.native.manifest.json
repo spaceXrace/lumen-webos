@@ -1,15 +1,15 @@
 {
   "id": "com.samrenfrew.lumen.native",
-  "version": "3.2.5",
+  "version": "3.2.6",
   "type": "native",
   "title": "Lumen Native",
   "appDescription": "A tvOS-style native home screen and launcher for rooted LG webOS TVs (spaceXrace fork).",
   "iconUri": "https://raw.githubusercontent.com/spaceXrace/lumen-webos/hbc-repo/stable/com.samrenfrew.lumen.native.png",
   "sourceUrl": "https://github.com/spaceXrace/lumen-webos",
   "rootRequired": true,
-  "ipkUrl": "https://github.com/spaceXrace/lumen-webos/releases/download/v3.2.5/com.samrenfrew.lumen.native_3.2.5_arm.ipk",
+  "ipkUrl": "https://github.com/spaceXrace/lumen-webos/releases/download/v3.2.6/com.samrenfrew.lumen.native_3.2.6_arm.ipk",
   "ipkHash": {
-    "sha256": "2826704290036a322ee66538a1a1235a2c95e1e02d47c666ee3a320845ada7b5"
+    "sha256": "9795c3a0bcdd20e54f24198e9d7db34ba6ee03cd468c5bde4ee7abb548dff0aa"
   },
-  "ipkSize": 1534650
+  "ipkSize": 1543212
 }
