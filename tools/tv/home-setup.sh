@@ -299,12 +299,15 @@ lghome_pids () {   # LG's own Home: the Flutter runner given its id (webOS 25), 
 reread () {
   a="${1:-$LGHOME}"
   f=; grep -q forceBlockSystemApp "$BLOCK_SCHEMA" 2>/dev/null && f=',"forceBlockSystemApp":false'
-  $LUNA -n 1 -w 8000 luna://com.webos.applicationManager/blockSystemApp "{\"id\":\"$a\"$f}" >/dev/null 2>&1
+  $LUNA -n 1 -w 8000 luna://com.webos.applicationManager/blockSystemApp "{\"id\":\"$a\"$f}" </dev/null >/dev/null 2>&1
   # always released, even after a refused block: an app left blocked cannot launch
   for i in 1 2 3; do
-    $LUNA -n 1 -w 8000 luna://com.webos.applicationManager/releaseBlockSystemApp "{\"id\":\"$a\"}" 2>/dev/null | grep -q '"returnValue": *true' && break
+    if $LUNA -n 1 -w 8000 luna://com.webos.applicationManager/releaseBlockSystemApp "{\"id\":\"$a\"}" </dev/null 2>/dev/null | grep -q '"returnValue": *true'; then
+      return 0
+    fi
     sleep 1
   done
+  return 1
 }
 sam_type () { $LUNA -n 1 -w 8000 luna://com.webos.applicationManager/getAppInfo "{\"id\":\"${1:-$LGHOME}\"}" 2>/dev/null | tr -d '\n ' | sed -n 's/.*"type":"\([^"]*\)".*/\1/p'; }
 
@@ -1098,6 +1101,11 @@ JS
   HDMI_SPLASH_CHANGED=1
 }
 
+hdmi_splash_cached_ok () {
+  $LUNA -n 1 -w 4000 -a com.webos.surfacemanager luna://com.webos.applicationManager/getAppInfo "{\"id\":\"$1\"}" </dev/null 2>/dev/null \
+    | tr -d '\n ' | grep -q '"noSplashOnLaunch":true'
+}
+
 hdmi_splash_on () {
   fg=$(foreground)
   any=0
@@ -1110,12 +1118,14 @@ hdmi_splash_on () {
     if [ "$was_mounted" = 0 ]; then
       mount --bind "$HDMI_SPLASH_DIR/$id.json" "/usr/palm/applications/$id/appinfo.json" || { log "hdmi-splash: mount failed for $id"; continue; }
     fi
-    if [ "$was_mounted" = 0 ] || [ "$changed" = 1 ]; then
+    if [ "$was_mounted" = 0 ] || [ "$changed" = 1 ] || ! hdmi_splash_cached_ok "$id"; then
       any=1
       if [ "$id" = "$fg" ]; then
         queue_unique "$STALE_REREAD" "$id"
       else
-        reread "$id" || queue_unique "$STALE_REREAD" "$id"
+        if ! reread "$id" || ! hdmi_splash_cached_ok "$id"; then
+          queue_unique "$STALE_REREAD" "$id"
+        fi
       fi
     fi
   done
