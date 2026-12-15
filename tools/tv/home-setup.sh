@@ -1053,8 +1053,56 @@ hdmi_splash_mounted_one () {
     && [ "$(stat -c %d:%i "/usr/palm/applications/$1/appinfo.json" 2>/dev/null)" = "$(stat -c %d:%i "$HDMI_SPLASH_DIR/$1.json" 2>/dev/null)" ]
 }
 
+hdmi_splash_png_targets () {
+  echo "/usr/palm/applications/com.webos.app.livetv/assets/livetv_splash.png"
+  for n in 1 2 3 4; do
+    echo "/usr/palm/applications/com.webos.app.hdmi$n/assets/HDMI-${n}_splash.png"
+  done
+}
+
+hdmi_splash_black_png () {
+  png="$HDMI_SPLASH_DIR/black.png"
+  [ -f "$png" ] && [ "$(stat -c %s "$png" 2>/dev/null)" = 69 ] && return 0
+  mkdir -p "$HDMI_SPLASH_DIR" || return 1
+  b64="iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC"
+  tmp="$png.tmp"
+  rm -f "$tmp"
+  if command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import base64,sys; open(sys.argv[2],"wb").write(base64.b64decode(sys.argv[1]))' "$b64" "$tmp" 2>>"$LOG"
+  elif command -v node >/dev/null 2>&1; then
+    node -e 'require("fs").writeFileSync(process.argv[2], Buffer.from(process.argv[1], "base64"))' "$b64" "$tmp" 2>>"$LOG"
+  elif command -v base64 >/dev/null 2>&1; then
+    printf '%s' "$b64" | base64 -d > "$tmp" 2>>"$LOG"
+  else
+    rm -f "$tmp"
+    log "hdmi-splash: failed to write black.png (no python3, node or base64)"
+    return 1
+  fi
+  [ -s "$tmp" ] || { rm -f "$tmp"; return 1; }
+  chmod 644 "$tmp" 2>/dev/null
+  mv -f "$tmp" "$png"
+}
+
+hdmi_splash_png_mounted () {
+  [ -f "$1" ] && [ -f "$HDMI_SPLASH_DIR/black.png" ] \
+    && [ "$(stat -c %d:%i "$1" 2>/dev/null)" = "$(stat -c %d:%i "$HDMI_SPLASH_DIR/black.png" 2>/dev/null)" ]
+}
+
+hdmi_splash_mount_png () {
+  [ -f "$1" ] || return 0
+  hdmi_splash_black_png || return 1
+  hdmi_splash_png_mounted "$1" && return 0
+  mount --bind "$HDMI_SPLASH_DIR/black.png" "$1" 2>/dev/null || { log "hdmi-splash: mount failed for $1"; return 1; }
+}
+
+hdmi_splash_unmount_png () {
+  hdmi_splash_png_mounted "$1" || return 1
+  umount "$1" 2>/dev/null || umount -l "$1" 2>/dev/null
+}
+
 hdmi_splash_mounted () {
   for id in $EXT_INPUT_APPS; do hdmi_splash_mounted_one "$id" && return 0; done
+  for t in $(hdmi_splash_png_targets); do hdmi_splash_png_mounted "$t" && return 0; done
   return 1
 }
 
@@ -1265,6 +1313,10 @@ hdmi_splash_on () {
   snapshot_launch_points
   fg=$(foreground)
   any=0
+  hdmi_splash_black_png || log "hdmi-splash: could not write black.png"
+  for t in $(hdmi_splash_png_targets); do
+    if [ -f "$t" ]; then hdmi_splash_mount_png "$t" || true; fi
+  done
   for id in $EXT_INPUT_APPS; do
     [ -f "/usr/palm/applications/$id/appinfo.json" ] || continue
     was_mounted=0; hdmi_splash_mounted_one "$id" && was_mounted=1
@@ -1294,6 +1346,9 @@ hdmi_splash_off () {
   snapshot_launch_points
   fg=$(foreground)
   any=0
+  for t in $(hdmi_splash_png_targets); do
+    hdmi_splash_unmount_png "$t" && any=1
+  done
   for id in $EXT_INPUT_APPS; do
     if hdmi_splash_mounted_one "$id"; then
       umount "/usr/palm/applications/$id/appinfo.json" 2>/dev/null || umount -l "/usr/palm/applications/$id/appinfo.json" 2>/dev/null

@@ -44,6 +44,7 @@ SYN_REPORT = 0
 ABS_X = 0x00
 ABS_Y = 0x01
 REL_WHEEL = 0x08
+REL_WHEEL_HI_RES = 0x0b
 
 EVIOCGRAB = 0x40044590
 
@@ -790,6 +791,8 @@ def main():
     pending_x = None
     pending_y = None
     pending_wheel = 0
+    wheel_hires_acc = 0
+    saw_rel_wheel_this_frame = False
     acc_x = 0.0
     acc_y = 0.0
     mouse_buttons = 0
@@ -847,6 +850,7 @@ def main():
 
     def reset_motion_state():
         nonlocal last_x, last_y, last_abs_t, pending_x, pending_y, pending_wheel
+        nonlocal wheel_hires_acc, saw_rel_wheel_this_frame
         nonlocal acc_x, acc_y, pointer_active, last_pointer_t
         last_x = None
         last_y = None
@@ -854,6 +858,8 @@ def main():
         pending_x = None
         pending_y = None
         pending_wheel = 0
+        wheel_hires_acc = 0
+        saw_rel_wheel_this_frame = False
         acc_x = 0.0
         acc_y = 0.0
         pointer_active = False
@@ -1300,11 +1306,24 @@ def main():
                                 was_asleep = (not pointer_active) or ((now - last_pointer_t) > POINTER_IDLE_TIMEOUT)
                                 if was_asleep:
                                     wake_shield_cursor(now)
-                                    # Swallow the wake-up tick so it doesn't scrub/scroll underneath
                                 else:
                                     pointer_active = True
                                     last_pointer_t = now
-                                    pending_wheel += value * args.wheel_gain
+                                pending_wheel += value * args.wheel_gain
+                                saw_rel_wheel_this_frame = True
+                            elif code == REL_WHEEL_HI_RES and value != 0:
+                                if not saw_rel_wheel_this_frame:
+                                    was_asleep = (not pointer_active) or ((now - last_pointer_t) > POINTER_IDLE_TIMEOUT)
+                                    if was_asleep:
+                                        wake_shield_cursor(now)
+                                    else:
+                                        pointer_active = True
+                                        last_pointer_t = now
+                                    wheel_hires_acc += value
+                                    ticks = int(wheel_hires_acc / 120)
+                                    if ticks != 0:
+                                        wheel_hires_acc -= ticks * 120
+                                        pending_wheel += ticks * args.wheel_gain
                         elif ev_type == EV_KEY:
                             if code == SYNTH_CURSOR_ACTIVE:
                                 if value == 1:
@@ -1450,6 +1469,7 @@ def main():
                                 shield.send_mouse(mouse_buttons, dx, dy, pending_wheel)
                                 pending_wheel = 0
                                 buttons_dirty = False
+                            saw_rel_wheel_this_frame = False
 
                 if ev_error is not None:
                     recover_evdev(f"read {ev_error}", now)

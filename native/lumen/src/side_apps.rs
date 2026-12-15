@@ -222,7 +222,20 @@ fn resolve_switch_label(app_id: String) {
 }
 
 impl App {
+    pub(crate) fn sync_interactive_marker(&self) {
+        if !(self.alone || self.side.is_some()) {
+            return;
+        }
+        let interactive = self.alone || matches!(self.side, Some(Side::Dock) | Some(Side::Quick) | Some(Side::Guide));
+        if interactive {
+            let _ = std::fs::write("/tmp/lumen-overlay-interactive", "1");
+        } else {
+            let _ = std::fs::remove_file("/tmp/lumen-overlay-interactive");
+        }
+    }
+
     pub(crate) fn start_side(&mut self, side: Side, launch: &Value) {
+        self.sync_interactive_marker();
         if let Some(text) = store::read(SETTINGS_FILE) {
             if let Some(kept) = Settings::parse(&text) {
                 self.settings = kept;
@@ -256,6 +269,7 @@ impl App {
 
     fn open_side(&mut self, side: Side, parameters: &Value) {
         self.side = Some(side);
+        self.sync_interactive_marker();
         self.over_live_tv = side == Side::Guide;
         self.draw.see_through = matches!(side, Side::Quick | Side::Banner | Side::Switch);
         if side != Side::Switch {
@@ -325,6 +339,7 @@ impl App {
             self.sync_window_type(to_topui);
         }
         self.open_side(to, parameters);
+        self.sync_interactive_marker();
     }
 
     pub(crate) fn become_saver(&mut self, parameters: &Value) {
@@ -345,6 +360,7 @@ impl App {
         }
         self.home = crate::home::Home::new();
         self.start_alone();
+        self.sync_interactive_marker();
     }
 
     pub(crate) fn close_side(&mut self) {
@@ -366,6 +382,7 @@ impl App {
         }
         self.quit_at = Some(ticks().wrapping_add(CLOSE_AFTER_MS));
         self.redraw = true;
+        self.sync_interactive_marker();
     }
 
     pub(crate) fn side_relaunched(&mut self, parameters: &Value) {
@@ -497,6 +514,7 @@ impl App {
         self.home.reduce_motion = self.settings.reduce_motion;
         self.draw.see_through = true;
         self.side = Some(Side::Switch);
+        self.sync_interactive_marker();
         self.switch_veil = Some(SwitchVeil::new(target.clone(), shown_label, false, self.settings.reduce_motion, now));
         if label_param.is_empty() {
             resolve_switch_label(target);
@@ -561,6 +579,7 @@ impl App {
     fn finish_switch_to_banner(&mut self, now: u32, label: String, pill_shown: bool) {
         self.switch_veil = None;
         self.side = Some(Side::Banner);
+        self.sync_interactive_marker();
         self.draw.see_through = true;
         self.quit_at = None;
         if !pill_shown && !label.is_empty() {

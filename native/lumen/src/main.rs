@@ -1802,10 +1802,16 @@ fn heard_from_the_app_manager(reply: bus::Reply) {
     let Ok(event) = reply else { return note!("app manager: {:?}", reply) };
     match event["event"].as_str() {
         Some("relaunch") => post(move |app| app.relaunched(event["parameters"].clone())),
-        Some("close") => {
+        Some("close") => post(|app| {
+            if matches!(app.side, Some(side_apps::Side::Switch) | Some(side_apps::Side::Banner)) {
+                if let Some(side) = app.side {
+                    note!("close ignored: {} finishes on its own", side.name());
+                }
+                return;
+            }
             note!("close: the app manager asked");
-            post(|app| app.running = false);
-        }
+            app.running = false;
+        }),
         other => note!("app manager: {}", other.unwrap_or("?")),
     }
 }
@@ -2123,6 +2129,9 @@ fn run() -> i32 {
     app.restore_cursor();
     app.cleanup_home_transitions();
     app.close_preview_now();
+    if app.alone || app.side.is_some() {
+        let _ = std::fs::remove_file("/tmp/lumen-overlay-interactive");
+    }
     note!("RSS {} kB, peak {} kB", status_kb("VmRSS"), status_kb("VmHWM"));
     unsafe {
         SDL_GL_DeleteContext(context);

@@ -387,17 +387,18 @@ quick_start() {
 
 # with power-on set to last input, a switch-on leaves the TV's own app in front
 wake_wanted () { [ ! -f "$NOWAKE_FLAG" ] && [ -f "$POWERON_SUM" ]; }
-# true while Lumen Overlay (Dock, Quick Controls, Guide, scrim, switch veil) is running; no luna call
-overlay_running() {
+# true while an interactive Lumen Overlay surface (Dock, Quick Controls, Guide) is up; no luna call
+interactive_overlay_running() {
+  [ -f /tmp/lumen-overlay-interactive ] || return 1
   grep -qaF "lumen-overlay" /proc/[0-9]*/cmdline 2>/dev/null
 }
-# true for 6 s after home.sh ran, so a Home press over a silent HDMI input is not answered by No Signal
+# true for 3 s after home.sh ran, so a Home press over a silent HDMI input is not answered by No Signal
 home_just_pressed() {
   [ -f /tmp/homehook-home-pressed ] || return 1
   m=$(stat -c %Y /tmp/homehook-home-pressed 2>/dev/null) || return 1
   case "$m" in ''|*[!0-9]*) return 1 ;; esac
   age=$(( $(date +%s) - m ))
-  [ "$age" -ge 0 ] && [ "$age" -lt 6 ]
+  [ "$age" -ge 0 ] && [ "$age" -lt 3 ]
 }
 # true if app $1 was opened by hand since the wake began: the TV's log has a launch of it that the TV's own last-input restore did not make.
 # One of LG's own apps counts only when Lumen opened it, since the TV opens those by itself too.
@@ -810,7 +811,7 @@ while true; do
     if [ -f "$NOSIGNAL_FLAG" ] && [ -f "$APPS/$NOSIGNAL_APP/appinfo.json" ] && [ "$pwstate" = Active ]; then
       case "$app" in
         com.webos.app.hdmi*)
-          if overlay_running || home_just_pressed; then
+          if interactive_overlay_running || home_just_pressed; then
             nosig_ticks=0
           elif [ $((ticks % 2)) -eq 0 ]; then
             vo_info=$(luna-send -n 1 luna://com.webos.service.videooutput/getStatus '{}' </dev/null 2>/dev/null)
@@ -821,7 +822,7 @@ while true; do
                 else
                   nosig_ticks=$((nosig_ticks + 1))
                   if [ "$nosig_ticks" -eq 2 ]; then
-                    if overlay_running || home_just_pressed; then
+                    if interactive_overlay_running || home_just_pressed; then
                       nosig_ticks=0
                     else
                       nosig_hdmi=$app

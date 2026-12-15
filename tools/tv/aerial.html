@@ -453,6 +453,7 @@
     var kc = e ? (e.keyCode || e.which || 0) : 0;
     // Never fight Home / Menu / Guide / Settings / Input / Volume keys by relaunching HDMI
     var systemKey = (kc === 773 || kc === 457 || kc === 458 || kc === 139 || kc === 362 || kc === 787 || kc === 447 || kc === 448 || kc === 449);
+    if (noSignalMode && systemKey) return;
     closeNow(!systemKey);
   });
   document.addEventListener("mousedown", function () {
