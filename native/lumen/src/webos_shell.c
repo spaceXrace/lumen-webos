@@ -18,6 +18,7 @@ static struct wl_compositor *shell_compositor;
 static struct wl_surface *claimed_wl_surface;
 static struct wl_webos_shell_surface *claimed_surface;
 static struct wl_display *claimed_display;
+static int claimed_mode = -1;
 
 static void shell_global(void *data, struct wl_registry *reg, uint32_t name, const char *iface, uint32_t version) {
     (void)data; (void)version;
@@ -65,17 +66,26 @@ int lumen_claim_window(SDL_Window *window, int mode) {
     claimed_surface = shell_surface;
     claimed_display = info.info.wl.display;
     apply_window_mode(mode);
+    claimed_mode = mode;
     wl_display_flush(info.info.wl.display);
     return CLAIMED;
 }
 
 int lumen_set_window_type(int mode) {
     if (!claimed_surface || !claimed_wl_surface || !claimed_display) return 0;
+    if (claimed_mode == mode) return 1;
+    /* Unmap so WebOSCoreCompositor::onSurfaceUnmapped removes the item from its old
+     * WindowModel (StarfishOverlayView vs StarfishTopUIView); the next EGL buffer swap
+     * triggers onSurfaceMapped, which re-evaluates accepts() with the new window type. */
     wl_webos_shell_surface_set_property(claimed_surface, "type_transitioning", "true");
+    wl_surface_attach(claimed_wl_surface, NULL, 0, 0);
+    wl_surface_commit(claimed_wl_surface);
+    wl_display_roundtrip(claimed_display);
     apply_window_mode(mode);
+    claimed_mode = mode;
     wl_webos_shell_surface_set_property(claimed_surface, "type_transitioning", "false");
     wl_surface_commit(claimed_wl_surface);
-    wl_display_flush(claimed_display);
+    wl_display_roundtrip(claimed_display);
     return 1;
 }
 

@@ -451,13 +451,20 @@
   document.addEventListener("keydown", function (e) {
     if (Date.now() - startedAt < 1500) return;
     var kc = e ? (e.keyCode || e.which || 0) : 0;
+    if (noSignalMode) {
+      // On a silent HDMI input, never blank Aerial or jump back to LG's stock No Signal
+      // on Home/Gear/Guide/Volume/etc. (Chromium delivers DOM keyCodes, not evdev 773).
+      // Only explicit Back dismisses No Signal; overlays like the Home Bar open smoothly on top.
+      if (kc === 461 || kc === 27 || kc === 8) closeNow(true);
+      return;
+    }
     // Never fight Home / Menu / Guide / Settings / Input / Volume keys by relaunching HDMI
     var systemKey = (kc === 773 || kc === 457 || kc === 458 || kc === 139 || kc === 362 || kc === 787 || kc === 447 || kc === 448 || kc === 449);
-    if (noSignalMode && systemKey) return;
     closeNow(!systemKey);
   });
   document.addEventListener("mousedown", function () {
     if (Date.now() - startedAt < 1500) return;
+    if (noSignalMode) return;
     closeNow(true);
   });
   document.addEventListener("visibilitychange", function () {
