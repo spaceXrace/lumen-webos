@@ -14,7 +14,11 @@ const SWITCH_COVER_MS: f32 = 150.0;
 const SWITCH_COVER_HOME_MS: f32 = 110.0;
 const SWITCH_COVER_REDUCE_MS: f32 = 80.0;
 const SWITCH_TIMEOUT_MS: u32 = 1250;
+const SWITCH_TIMEOUT_NON_SOURCE_MS: u32 = 1600;
 const SWITCH_SETTLE_MS: u32 = 120;
+const SWITCH_SETTLE_NON_SOURCE_MS: u32 = 140;
+const SWITCH_BANNER_WAIT_MS: u32 = 350;
+const SWITCH_FG_POLL_MS: u32 = 80;
 const SWITCH_UNVEIL_MS: f32 = 340.0;
 const SWITCH_UNVEIL_REDUCE_MS: f32 = 140.0;
 const SWITCH_PILL_OPEN: f32 = 0.25;
@@ -22,6 +26,18 @@ const GET_FOREGROUND: &str = "luna://com.webos.applicationManager/getForegroundA
 
 pub fn is_source_app(id: &str) -> bool {
     id.starts_with("com.webos.app.hdmi") || id.starts_with("com.webos.app.externalinput.") || id == "com.webos.app.livetv"
+}
+
+fn is_hdmi_like(id: &str) -> bool {
+    id.starts_with("com.webos.app.hdmi") || id.starts_with("com.webos.app.externalinput.")
+}
+
+pub fn uses_switch_veil(id: &str) -> bool {
+    !(id.is_empty()
+        || id.starts_with("lumen:")
+        || id.starts_with("com.samrenfrew.lumen")
+        || id == "com.palm.app.settings"
+        || id == "com.webos.app.volume")
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -48,7 +64,7 @@ pub struct HomeLaunch {
     pub target: String,
     pub label: String,
     pub origin: Origin,
-    pub is_source: bool,
+    pub use_overlay: bool,
     pub reduce_motion: bool,
     pub started_at: u32,
     progress: Spring,
@@ -62,13 +78,13 @@ pub struct HomeLaunch {
 
 impl HomeLaunch {
     pub fn new(target: String, label: String, origin: Origin, reduce_motion: bool, now: u32) -> HomeLaunch {
-        let is_source = is_source_app(&target);
+        let use_overlay = uses_switch_veil(&target);
         let mut progress = Spring::still(0.0);
         progress.to(1.0, HOME_LAUNCH_MS, 0.0, now);
         let mut reduce_progress = Anim::still(0.0);
         reduce_progress.go(1.0, HOME_LAUNCH_REDUCE_MS, &EASE_OUT, now);
         let mut overlay_requested = false;
-        if is_source {
+        if use_overlay {
             overlay_requested = true;
             let payload = json!({
                 "id": crate::side_apps::OVERLAY_APP_ID,
@@ -97,7 +113,7 @@ impl HomeLaunch {
             target,
             label,
             origin,
-            is_source,
+            use_overlay,
             reduce_motion,
             started_at: now,
             progress,
@@ -132,7 +148,7 @@ impl HomeLaunch {
     pub fn tick(&mut self, now: u32) {
         let elapsed = ms_since(now, self.started_at);
         if !self.launched {
-            let want = if self.is_source {
+            let want = if self.use_overlay {
                 self.overlay_requested && (self.overlay_failed || elapsed >= HOME_LAUNCH_FALLBACK_MS as i32)
             } else {
                 self.progress(now) >= 0.45 || elapsed >= 100
@@ -281,6 +297,7 @@ pub struct SwitchVeil {
     label: String,
     from_home: bool,
     reduce_motion: bool,
+    show_pill: bool,
     phase: VeilPhase,
     cover: Anim,
     cover_started: u32,
@@ -289,16 +306,21 @@ pub struct SwitchVeil {
     settle_started: Option<u32>,
     unveil_started: Option<u32>,
     pill_shown: bool,
+    last_fg_poll: Option<u32>,
+    fg_poll_in_flight: bool,
+    fg_matched_at: Option<u32>,
     gen: u32,
 }
 
 impl SwitchVeil {
     pub fn new(target: String, label: String, from_home: bool, reduce_motion: bool, now: u32) -> SwitchVeil {
+        let show_pill = is_source_app(&target);
         let mut veil = SwitchVeil {
             target,
             label,
             from_home,
             reduce_motion,
+            show_pill,
             phase: VeilPhase::Cover,
             cover: Anim::still(0.0),
             cover_started: now,
@@ -307,6 +329,9 @@ impl SwitchVeil {
             settle_started: None,
             unveil_started: None,
             pill_shown: false,
+            last_fg_poll: None,
+            fg_poll_in_flight: false,
+            fg_matched_at: None,
             gen: 1,
         };
         if from_home {
@@ -337,6 +362,10 @@ impl SwitchVeil {
 
     pub fn pill_shown(&self) -> bool {
         self.pill_shown
+    }
+
+    pub fn show_pill(&self) -> bool {
+        self.show_pill
     }
 
     pub fn is_done(&self) -> bool {
@@ -404,6 +433,46 @@ impl SwitchVeil {
         self.settle_started = None;
         self.unveil_started = None;
         self.pill_shown = false;
+        self.last_fg_poll = None;
+        self.fg_poll_in_flight = false;
+        self.fg_matched_at = None;
+    }
+
+    fn enter_settle(&mut self, now: u32, why: &str) {
+        if self.phase != VeilPhase::Switching {
+            return;
+        }
+        self.phase = VeilPhase::Settle;
+        self.settle_started = Some(now);
+        note!("switch {}: {}, settling", self.target, why);
+    }
+
+    fn fg_poll_result(&mut self, fg: Option<String>, now: u32) {
+        if self.phase != VeilPhase::Switching {
+            return;
+        }
+        if fg.as_deref() != Some(self.target.as_str()) {
+            return;
+        }
+        if is_hdmi_like(&self.target) {
+            self.fg_matched_at.get_or_insert(now);
+        } else {
+            self.enter_settle(now, "foreground ready");
+        }
+    }
+
+    fn switch_timeout_ms(&self) -> i32 {
+        if is_source_app(&self.target) { SWITCH_TIMEOUT_MS as i32 } else { SWITCH_TIMEOUT_NON_SOURCE_MS as i32 }
+    }
+
+    fn settle_ms(&self) -> i32 {
+        if self.reduce_motion {
+            0
+        } else if self.show_pill {
+            SWITCH_SETTLE_MS as i32
+        } else {
+            SWITCH_SETTLE_NON_SOURCE_MS as i32
+        }
     }
 
     fn begin_unveil(&mut self, now: u32) {
@@ -438,6 +507,7 @@ impl SwitchVeil {
     pub fn retarget(&mut self, target: String, label: String, now: u32) {
         self.gen = self.gen.wrapping_add(1);
         self.target = target;
+        self.show_pill = is_source_app(&self.target);
         if !label.is_empty() {
             self.label = label;
         }
@@ -452,9 +522,7 @@ impl SwitchVeil {
         }
         match self.phase {
             VeilPhase::Switching => {
-                self.phase = VeilPhase::Settle;
-                self.settle_started = Some(now);
-                note!("switch {}: banner signal, settling", self.target);
+                self.enter_settle(now, "banner signal");
             }
             VeilPhase::Cover | VeilPhase::Settle | VeilPhase::Unveil if !self.pill_shown => {
                 // keep the latest label if it arrived before the veil finished
@@ -491,20 +559,48 @@ impl SwitchVeil {
                 }
             }
             VeilPhase::Switching => {
-                if self.launched_at.is_some_and(|at| ms_since(now, at) >= SWITCH_TIMEOUT_MS as i32) {
+                if self.launched_at.is_some_and(|at| ms_since(now, at) >= self.switch_timeout_ms()) {
                     self.begin_unveil(now);
+                    return SwitchOutcome::Continue;
+                }
+                if self.fg_matched_at.is_some_and(|at| ms_since(now, at) >= SWITCH_BANNER_WAIT_MS as i32) {
+                    self.enter_settle(now, "foreground matched");
+                }
+                if self.phase == VeilPhase::Switching
+                    && self.last_fg_poll.is_none_or(|at| ms_since(now, at) >= SWITCH_FG_POLL_MS as i32)
+                    && !self.fg_poll_in_flight
+                {
+                    self.last_fg_poll = Some(now);
+                    self.fg_poll_in_flight = true;
+                    let gen = self.gen;
+                    let target = self.target.clone();
+                    bus::call(GET_FOREGROUND, json!({}), 300, move |reply| {
+                        let fg = match reply {
+                            Ok(value) => value["appId"].as_str().map(str::to_string),
+                            Err(_) => None,
+                        };
+                        post(move |app| {
+                            if let Some(veil) = app.switch_veil.as_mut() {
+                                if veil.gen == gen && veil.target == target {
+                                    veil.fg_poll_in_flight = false;
+                                    veil.fg_poll_result(fg, crate::ticks());
+                                    app.redraw = true;
+                                }
+                            }
+                        });
+                    });
                 }
                 SwitchOutcome::Continue
             }
             VeilPhase::Settle => {
-                let settle = if self.reduce_motion { 0 } else { SWITCH_SETTLE_MS as i32 };
+                let settle = self.settle_ms();
                 if self.settle_started.is_none_or(|at| ms_since(now, at) >= settle) {
                     self.begin_unveil(now);
                 }
                 SwitchOutcome::Continue
             }
             VeilPhase::Unveil => {
-                if !self.pill_shown && self.unveil_open(now) >= SWITCH_PILL_OPEN {
+                if self.show_pill && !self.pill_shown && self.unveil_open(now) >= SWITCH_PILL_OPEN {
                     self.pill_shown = true;
                     return SwitchOutcome::ShowPill;
                 }
@@ -557,6 +653,62 @@ mod tests {
         assert!(is_source_app("com.webos.app.livetv"));
         assert!(!is_source_app("com.webos.app.home"));
         assert!(!is_source_app("youtube.leanback.v4"));
+    }
+
+    #[test]
+    fn switch_veil_covers_apps_but_not_lumen_or_system_panels() {
+        assert!(!uses_switch_veil(""));
+        assert!(!uses_switch_veil("lumen:home"));
+        assert!(!uses_switch_veil("com.samrenfrew.lumen"));
+        assert!(!uses_switch_veil("com.samrenfrew.lumen.native"));
+        assert!(!uses_switch_veil("com.samrenfrew.lumen.native.overlay"));
+        assert!(!uses_switch_veil("com.palm.app.settings"));
+        assert!(!uses_switch_veil("com.webos.app.volume"));
+        assert!(uses_switch_veil("com.webos.app.hdmi1"));
+        assert!(uses_switch_veil("com.webos.app.livetv"));
+        assert!(uses_switch_veil("youtube.leanback.v4"));
+        assert!(uses_switch_veil("org.webosbrew.hbchannel.app"));
+    }
+
+    #[test]
+    fn non_source_app_fg_match_settles_and_unveils_without_a_pill() {
+        let now = 0;
+        let mut veil = SwitchVeil::new("youtube.leanback.v4".into(), "YouTube".into(), true, false, now);
+        assert!(!veil.show_pill());
+        let mut launch_at = 0;
+        for at in 0..300 {
+            if veil.update(at) == SwitchOutcome::Launch {
+                launch_at = at;
+                break;
+            }
+        }
+        assert_eq!(veil.phase(), VeilPhase::Switching);
+        veil.fg_poll_result(Some("youtube.leanback.v4".into()), launch_at + 20);
+        assert_eq!(veil.phase(), VeilPhase::Settle);
+        let mut pill_count = 0;
+        let mut done = false;
+        for at in launch_at + 20..launch_at + 2200 {
+            match veil.update(at) {
+                SwitchOutcome::ShowPill => pill_count += 1,
+                SwitchOutcome::Done => {
+                    done = true;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(pill_count, 0);
+        assert!(done);
+    }
+
+    #[test]
+    fn already_there_for_a_non_source_app_does_not_show_a_pill() {
+        let mut veil = SwitchVeil::new("youtube.leanback.v4".into(), "YouTube".into(), false, false, 0);
+        assert_eq!(veil.phase(), VeilPhase::CheckFg);
+        assert!(!veil.show_pill());
+        veil.fg_arrived(Some("youtube.leanback.v4".into()), 10);
+        assert_eq!(veil.phase(), VeilPhase::AlreadyThere);
+        assert_eq!(veil.update(20), SwitchOutcome::AlreadyThere);
     }
 
     #[test]

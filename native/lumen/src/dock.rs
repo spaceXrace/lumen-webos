@@ -92,7 +92,7 @@ impl App {
         }
         let id = shown.id.clone();
         let label = shown.title.clone();
-        if crate::transition::is_source_app(&id) {
+        if crate::transition::uses_switch_veil(&id) {
             return self.start_switch_in_place(id, label);
         }
         self.open(id);

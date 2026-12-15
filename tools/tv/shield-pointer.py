@@ -23,6 +23,7 @@ import errno
 import fcntl
 import json
 import os
+import pty
 import select
 import signal
 import socket
@@ -30,6 +31,7 @@ import struct
 import subprocess
 import sys
 import time
+import tty
 
 # ---- evdev constants (32-bit userspace on LG webOS: struct input_event = 16 bytes) ----
 INPUT_EVENT_FMT = "llHHi"
@@ -101,6 +103,11 @@ IGNORED_OVERLAY_WINDOW_TYPES = {
     "_WEBOS_WINDOW_TYPE_INDICATOR",
 }
 ACTIVE_APP_WINDOW_TYPE = "_WEBOS_WINDOW_TYPE_CARD"
+LUMEN_OVERLAY_APP_ID = "com.samrenfrew.lumen.native.overlay"
+LUMEN_TOPUI_WINDOW_TYPE = "_WEBOS_WINDOW_TYPE_TOPUI"
+FORCE_RELEASE_SECS = 0.8
+PERIODIC_WINDOW_CHECK_SECS = 1.0
+OVERLAY_RECENT_SECS = 3.0
 
 # LG cursor recenter for borderless infinite movement.
 CURSOR_CENTER_X = 960
@@ -621,18 +628,30 @@ def find_mrcu_device(preferred: str) -> str:
 
 
 def start_luna_window_watcher():
-    return subprocess.Popen(
-        [
-            "luna-send",
-            "-i",
-            "luna://com.webos.surfacemanager/getForegroundWindowInfo",
-            '{"subscribe":true}',
-        ],
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        bufsize=0,
-    )
+    master_fd, slave_fd = pty.openpty()
+    try:
+        try:
+            tty.setraw(slave_fd)
+        except Exception:
+            pass
+        proc = subprocess.Popen(
+            [
+                "luna-send",
+                "-i",
+                "luna://com.webos.surfacemanager/getForegroundWindowInfo",
+                '{"subscribe":true}',
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=slave_fd,
+            stderr=subprocess.DEVNULL,
+            close_fds=True,
+        )
+    except Exception:
+        os.close(master_fd)
+        os.close(slave_fd)
+        raise
+    os.close(slave_fd)
+    return proc, master_fd
 
 
 def filter_overlay_windows(windows: list) -> list:
@@ -643,6 +662,14 @@ def filter_overlay_windows(windows: list) -> list:
         if w.get("appId") in IGNORED_OVERLAY_APP_IDS:
             continue
         if w.get("windowType") in IGNORED_OVERLAY_WINDOW_TYPES:
+            continue
+        # Lumen's TOPUI banner/switch pill has no input region and must never
+        # release the Shield grab; real OVERLAY surfaces (Dock/Quick/Guide)
+        # stay unignored so they release Shield at once.
+        if (
+            w.get("appId") == LUMEN_OVERLAY_APP_ID
+            and w.get("windowType") == LUMEN_TOPUI_WINDOW_TYPE
+        ):
             continue
         filtered.append(w)
     return filtered
@@ -715,8 +742,7 @@ def main():
 
     def launch_luna_watcher():
         nonlocal luna_proc, luna_fd, luna_buf, luna_text_decoder
-        luna_proc = start_luna_window_watcher()
-        luna_fd = luna_proc.stdout.fileno()
+        luna_proc, luna_fd = start_luna_window_watcher()
         fl = fcntl.fcntl(luna_fd, fcntl.F_GETFL)
         fcntl.fcntl(luna_fd, fcntl.F_SETFL, fl | os.O_NONBLOCK)
         luna_buf = ""
@@ -725,7 +751,7 @@ def main():
     if not args.always:
         launch_luna_watcher()
 
-    def restart_luna_watcher():
+    def close_luna_watcher():
         nonlocal luna_proc, luna_fd
         if luna_proc is not None:
             try:
@@ -734,17 +760,34 @@ def main():
             except Exception:
                 try:
                     luna_proc.kill()
+                    luna_proc.wait(timeout=1)
                 except Exception:
                     pass
+            luna_proc = None
+        if luna_fd is not None:
             try:
-                luna_proc.stdout.close()
-            except Exception:
+                os.close(luna_fd)
+            except OSError:
                 pass
+            luna_fd = None
+
+    def restart_luna_watcher():
+        close_luna_watcher()
         launch_luna_watcher()
 
     running = True
     grabbed = False
     want_grab = bool(args.always)
+
+    # Instant SIGUSR1 release (home.sh / gear.sh) and periodic fallback window poll
+    force_release_until = 0.0
+    force_was_active = False
+    expiry_check_pending = False
+    periodic_window_due = False
+    wake_r, wake_w = os.pipe()
+    for _fd in (wake_r, wake_w):
+        _fl = fcntl.fcntl(_fd, fcntl.F_GETFL)
+        fcntl.fcntl(_fd, fcntl.F_SETFL, _fl | os.O_NONBLOCK)
 
     # Pointer & input state
     last_x = None
@@ -778,6 +821,12 @@ def main():
     cfg_sig = config_signature()
     last_cfg_check_t = time.monotonic()
     last_windows = None
+    lumen_overlay_seen_at = -1e9
+    last_periodic_window_t = -1e9
+    periodic_proc = None
+    periodic_fd = None
+    periodic_buf = b""
+    periodic_started_at = 0.0
 
     def set_link_state(state: str):
         nonlocal link_state
@@ -953,17 +1002,120 @@ def main():
         ev_fd = fd
         dev_path = path
         print(f"[bridge] evdev reopened: {dev_path}", flush=True)
-        if want_grab:
+        if want_grab and now >= force_release_until:
             set_grab(True, now)
         else:
             next_reopen_t = now + 0.25
+
+    def apply_grab_state(now: float):
+        want = want_grab and not expiry_check_pending and now >= force_release_until
+        if ev_fd is not None and want != grabbed:
+            set_grab(want, now)
+
+    def apply_windows(windows: list, now: float):
+        nonlocal last_windows, want_grab, lumen_overlay_seen_at
+        last_windows = windows
+        if any(isinstance(w, dict) and w.get("appId") == LUMEN_OVERLAY_APP_ID for w in windows):
+            lumen_overlay_seen_at = now
+        filtered, want = windows_want_grab(windows, app_id)
+        if args.verbose:
+            desc = [f"{w.get('appId')}:{w.get('windowType')}" for w in filtered]
+            print(f"[bridge] windows={desc} -> grab={want}", flush=True)
+        want_grab = want
+        apply_grab_state(now)
+
+    def finish_periodic_window_check():
+        nonlocal periodic_proc, periodic_fd, periodic_buf
+        if periodic_proc is not None:
+            try:
+                periodic_proc.kill()
+            except Exception:
+                pass
+            try:
+                periodic_proc.wait(timeout=0.2)
+            except Exception:
+                pass
+            try:
+                if periodic_proc.stdout is not None:
+                    periodic_proc.stdout.close()
+            except Exception:
+                pass
+        if periodic_fd is not None:
+            try:
+                os.close(periodic_fd)
+            except OSError:
+                pass
+        periodic_proc = None
+        periodic_fd = None
+        periodic_buf = b""
+
+    def start_periodic_window_check(now: float) -> bool:
+        nonlocal periodic_proc, periodic_fd, periodic_buf, periodic_started_at, last_periodic_window_t
+        if periodic_proc is not None:
+            return False
+        try:
+            proc = subprocess.Popen(
+                [
+                    "luna-send",
+                    "-n",
+                    "1",
+                    "-w",
+                    "1000",
+                    "luna://com.webos.surfacemanager/getForegroundWindowInfo",
+                    "{}",
+                ],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                bufsize=0,
+            )
+        except OSError:
+            return False
+        periodic_proc = proc
+        periodic_fd = proc.stdout.fileno()
+        fl = fcntl.fcntl(periodic_fd, fcntl.F_GETFL)
+        fcntl.fcntl(periodic_fd, fcntl.F_SETFL, fl | os.O_NONBLOCK)
+        periodic_buf = b""
+        periodic_started_at = now
+        last_periodic_window_t = now
+        return True
+
+    def handle_periodic_window_data(chunk, now: float):
+        nonlocal periodic_buf, expiry_check_pending
+        if chunk:
+            periodic_buf += chunk
+        if periodic_buf:
+            try:
+                text = periodic_buf.decode("utf-8", "ignore").lstrip()
+                msg, _end = luna_decoder.raw_decode(text)
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                msg = None
+            if isinstance(msg, dict) and isinstance(msg.get("windows"), list):
+                expiry_check_pending = False
+                apply_windows(msg["windows"], now)
+                finish_periodic_window_check()
+                return
+        if chunk == b"":
+            finish_periodic_window_check()
+            if expiry_check_pending:
+                expiry_check_pending = False
+                apply_grab_state(now)
 
     def handle_sig(signum, _frame):
         nonlocal running
         running = False
 
+    def handle_usr1(_signum, _frame):
+        nonlocal force_release_until
+        force_release_until = time.monotonic() + FORCE_RELEASE_SECS
+        try:
+            os.write(wake_w, b"x")
+        except OSError:
+            pass
+
     signal.signal(signal.SIGINT, handle_sig)
     signal.signal(signal.SIGTERM, handle_sig)
+    signal.signal(signal.SIGUSR1, handle_usr1)
 
     if args.always and ev_fd is not None:
         set_grab(True, time.monotonic())
@@ -981,6 +1133,30 @@ def main():
             now = time.monotonic()
             reap_recenter()
             reap_bg()
+
+            if force_was_active and now >= force_release_until:
+                periodic_window_due = True
+                expiry_check_pending = True
+            force_was_active = now < force_release_until
+            if periodic_proc is not None and (now - periodic_started_at) > 2.0:
+                finish_periodic_window_check()
+                expiry_check_pending = False
+                apply_grab_state(now)
+
+            if not args.always and now >= force_release_until and periodic_proc is None:
+                if periodic_window_due:
+                    if start_periodic_window_check(now):
+                        periodic_window_due = False
+                        expiry_check_pending = True
+                    else:
+                        periodic_window_due = False
+                        expiry_check_pending = False
+                        apply_grab_state(now)
+                elif (
+                    (now - last_periodic_window_t) >= PERIODIC_WINDOW_CHECK_SECS
+                    and ((now - lumen_overlay_seen_at) < OVERLAY_RECENT_SECS or grabbed)
+                ):
+                    start_periodic_window_check(now)
 
             # 0. Live config reload (~1 s mtime check)
             if now - last_cfg_check_t >= 1.0:
@@ -1005,20 +1181,21 @@ def main():
                         app_id = new_cfg["app_id"]
                         if not args.always:
                             last_windows = last_windows if last_windows is not None else []
-                            filtered, want = windows_want_grab(last_windows, app_id)
+                            _, want = windows_want_grab(last_windows, app_id)
                             want_grab = want
-                            if ev_fd is not None and want_grab != grabbed:
-                                set_grab(want_grab, now)
+                            apply_grab_state(now)
                         print(f"[bridge] config: app_id -> {app_id}", flush=True)
 
             if ev_fd is None:
                 try_reopen_evdev(now)
 
-            rlist = [shield.sock.fileno()]
+            rlist = [shield.sock.fileno(), wake_r]
             if ev_fd is not None:
                 rlist.append(ev_fd)
             if luna_fd is not None:
                 rlist.append(luna_fd)
+            if periodic_fd is not None:
+                rlist.append(periodic_fd)
             if grabbed:
                 if args.keepalive_idle <= 0.0 or (now - last_remote_activity_t) < args.keepalive_idle:
                     timeout = args.keepalive
@@ -1028,6 +1205,8 @@ def main():
                 timeout = 0.5
             if ev_fd is None:
                 timeout = min(timeout, max(0.0, next_reopen_t - time.monotonic()))
+            if now < force_release_until:
+                timeout = min(timeout, max(0.0, force_release_until - now))
             try:
                 readable, _, _ = select.select(rlist, [], [], timeout)
             except (OSError, ValueError) as e:
@@ -1038,6 +1217,18 @@ def main():
                 continue
 
             now = time.monotonic()
+            if force_was_active and now >= force_release_until:
+                periodic_window_due = True
+                expiry_check_pending = True
+            force_was_active = now < force_release_until
+
+            if wake_r in readable:
+                try:
+                    while os.read(wake_r, 64):
+                        pass
+                except (BlockingIOError, OSError):
+                    pass
+                apply_grab_state(now)
 
             # 1. Foreground window updates from Luna (overlay-aware)
             if luna_fd is not None and luna_fd in readable:
@@ -1066,15 +1257,16 @@ def main():
                         windows = msg.get("windows")
                         if not isinstance(windows, list):
                             continue
-                        last_windows = windows
-                        filtered, want = windows_want_grab(windows, app_id)
-                        if args.verbose:
-                            desc = [f"{w.get('appId')}:{w.get('windowType')}" for w in filtered]
-                            print(f"[bridge] windows={desc} -> grab={want}", flush=True)
-                        if want != want_grab:
-                            want_grab = want
-                        if ev_fd is not None and want_grab != grabbed:
-                            set_grab(want_grab, now)
+                        apply_windows(windows, now)
+
+            if periodic_fd is not None and periodic_fd in readable:
+                try:
+                    chunk = os.read(periodic_fd, 4096)
+                except BlockingIOError:
+                    chunk = None
+                except OSError:
+                    chunk = b""
+                handle_periodic_window_data(chunk, now)
 
             # 2. Drain UDP echo replies
             if shield.sock.fileno() in readable:
@@ -1309,15 +1501,13 @@ def main():
                 os.close(ev_fd)
             except OSError:
                 pass
-        if luna_proc is not None:
+        close_luna_watcher()
+        finish_periodic_window_check()
+        for fd in (wake_r, wake_w):
             try:
-                luna_proc.terminate()
-                luna_proc.wait(timeout=1)
-            except Exception:
-                try:
-                    luna_proc.kill()
-                except Exception:
-                    pass
+                os.close(fd)
+            except OSError:
+                pass
         print("[bridge] stopped cleanly", flush=True)
 
 

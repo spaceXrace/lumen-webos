@@ -509,7 +509,13 @@ impl App {
         match outcome {
             SwitchOutcome::Continue => {}
             SwitchOutcome::AlreadyThere => {
-                let label = self.switch_veil.as_ref().map(|veil| veil.label().to_string()).unwrap_or_default();
+                let Some((label, show_pill)) = self.switch_veil.as_ref().map(|veil| (veil.label().to_string(), veil.show_pill())) else { return };
+                if !show_pill {
+                    note!("switch: already in front, closing");
+                    self.switch_veil = None;
+                    self.running = false;
+                    return;
+                }
                 note!("switch: already in front, showing {}", label);
                 self.finish_switch_to_banner(now, label, false);
             }
@@ -538,7 +544,15 @@ impl App {
                 self.redraw = true;
             }
             SwitchOutcome::Done => {
-                let Some((label, pill_shown)) = self.switch_veil.as_ref().map(|veil| (veil.label().to_string(), veil.pill_shown())) else { return };
+                let Some((label, pill_shown, show_pill)) = self.switch_veil.as_ref().map(|veil| (veil.label().to_string(), veil.pill_shown(), veil.show_pill())) else { return };
+                if !show_pill {
+                    self.switch_veil = None;
+                    if !self.home.toast_showing() {
+                        self.quit_at = Some(now.wrapping_add(BANNER_CLOSE_MS));
+                    }
+                    self.redraw = true;
+                    return;
+                }
                 self.finish_switch_to_banner(now, label, pill_shown);
             }
         }

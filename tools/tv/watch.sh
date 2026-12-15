@@ -387,6 +387,18 @@ quick_start() {
 
 # with power-on set to last input, a switch-on leaves the TV's own app in front
 wake_wanted () { [ ! -f "$NOWAKE_FLAG" ] && [ -f "$POWERON_SUM" ]; }
+# true while Lumen Overlay (Dock, Quick Controls, Guide, scrim, switch veil) is running; no luna call
+overlay_running() {
+  grep -qaF "lumen-overlay" /proc/[0-9]*/cmdline 2>/dev/null
+}
+# true for 6 s after home.sh ran, so a Home press over a silent HDMI input is not answered by No Signal
+home_just_pressed() {
+  [ -f /tmp/homehook-home-pressed ] || return 1
+  m=$(stat -c %Y /tmp/homehook-home-pressed 2>/dev/null) || return 1
+  case "$m" in ''|*[!0-9]*) return 1 ;; esac
+  age=$(( $(date +%s) - m ))
+  [ "$age" -ge 0 ] && [ "$age" -lt 6 ]
+}
 # true if app $1 was opened by hand since the wake began: the TV's log has a launch of it that the TV's own last-input restore did not make.
 # One of LG's own apps counts only when Lumen opened it, since the TV opens those by itself too.
 opened_by_hand() {
@@ -798,7 +810,9 @@ while true; do
     if [ -f "$NOSIGNAL_FLAG" ] && [ -f "$APPS/$NOSIGNAL_APP/appinfo.json" ] && [ "$pwstate" = Active ]; then
       case "$app" in
         com.webos.app.hdmi*)
-          if [ $((ticks % 2)) -eq 0 ]; then
+          if overlay_running || home_just_pressed; then
+            nosig_ticks=0
+          elif [ $((ticks % 2)) -eq 0 ]; then
             vo_info=$(luna-send -n 1 luna://com.webos.service.videooutput/getStatus '{}' </dev/null 2>/dev/null)
             case "$vo_info" in
               *'"video"'*)
@@ -807,13 +821,17 @@ while true; do
                 else
                   nosig_ticks=$((nosig_ticks + 1))
                   if [ "$nosig_ticks" -eq 2 ]; then
-                    nosig_hdmi=$app
-                    nosig_proc_snap=$(hdmi_proc_sig)
-                    lbl=$(hdmi_label "$app")
-                    lbl_safe=$(printf '%s' "$lbl" | tr -cd 'A-Za-z0-9 ._+-')
-                    luna-send -n 1 luna://com.webos.applicationManager/launch "{\"id\":\"$NOSIGNAL_APP\",\"params\":{\"nosignal\":true,\"input\":\"$lbl_safe\",\"hdmi\":\"$app\"}}" </dev/null >/dev/null 2>&1
-                    echo "$(date +%T) aerial: no HDMI signal on $app ($lbl_safe)" >> /tmp/homehook.log
-                    nosig_ticks=0
+                    if overlay_running || home_just_pressed; then
+                      nosig_ticks=0
+                    else
+                      nosig_hdmi=$app
+                      nosig_proc_snap=$(hdmi_proc_sig)
+                      lbl=$(hdmi_label "$app")
+                      lbl_safe=$(printf '%s' "$lbl" | tr -cd 'A-Za-z0-9 ._+-')
+                      luna-send -n 1 luna://com.webos.applicationManager/launch "{\"id\":\"$NOSIGNAL_APP\",\"params\":{\"nosignal\":true,\"input\":\"$lbl_safe\",\"hdmi\":\"$app\"}}" </dev/null >/dev/null 2>&1
+                      echo "$(date +%T) aerial: no HDMI signal on $app ($lbl_safe)" >> /tmp/homehook.log
+                      nosig_ticks=0
+                    fi
                   fi
                 fi
                 ;;

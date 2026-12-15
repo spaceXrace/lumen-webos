@@ -9,6 +9,11 @@ QUICK=com.samrenfrew.lumen.quick
 PARAMS="{}"
 [ -d "$APPS/com.samrenfrew.lumen.native.quick" ] && QUICK=com.samrenfrew.lumen.native.quick
 [ -d "$APPS/com.samrenfrew.lumen.native.overlay" ] && QUICK=com.samrenfrew.lumen.native.overlay && PARAMS='{"mode":"quick"}'
+for p in /proc/[0-9]*; do
+  case "$(tr '\0' ' ' < "$p/cmdline" 2>/dev/null)" in
+    *shield-pointer.py*) kill -USR1 "${p#/proc/}" 2>/dev/null ;;
+  esac
+done
 out=$(luna-send -n 1 luna://com.webos.applicationManager/getForegroundAppInfo '{}' </dev/null 2>/dev/null)
 for id in $ME; do
   case "$out" in *'"appId":"'$id'"'*)

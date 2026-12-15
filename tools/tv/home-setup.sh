@@ -66,7 +66,7 @@ INPUT_BANNER_OLD="/usr/palm/applications/com.webos.app.inputcommon/qml/Interface
 BANNER_MOUNT_STAMP=/tmp/homehook-banner-mounted
 STALE_INPUTS=/tmp/homehook-stale-inputs
 STALE_REREAD=/tmp/homehook-stale-reread
-EXT_INPUT_APPS="com.webos.app.hdmi1 com.webos.app.hdmi2 com.webos.app.hdmi3 com.webos.app.hdmi4 com.webos.app.externalinput.av1 com.webos.app.externalinput.av2 com.webos.app.externalinput.component"
+EXT_INPUT_APPS="com.webos.app.hdmi1 com.webos.app.hdmi2 com.webos.app.hdmi3 com.webos.app.hdmi4 com.webos.app.externalinput.av1 com.webos.app.externalinput.av2 com.webos.app.externalinput.component com.webos.app.livetv"
 HDMI_SPLASH_DIR="$HH/hdmi-splash"
 SAVER=com.samrenfrew.lumen.native.saver   # or Lumen Overlay when installed, which is the screensaver when launched with no mode
 SAVER_MAIN=lumen-saver
@@ -1106,12 +1106,20 @@ hdmi_splash_cached_ok () {
     | tr -d '\n ' | grep -q '"noSplashOnLaunch":true'
 }
 
+# Snapshot the launch points before a reread so restore_input_launch_points can put back visible:false entries (Live TV) too
+snapshot_launch_points () {
+  $LUNA -n 1 -w 4000 -a com.webos.surfacemanager luna://com.webos.applicationManager/listLaunchPoints '{}' </dev/null > /tmp/homehook-lp-snapshot.json 2>/dev/null
+  grep -q '"launchPoints"' /tmp/homehook-lp-snapshot.json 2>/dev/null || rm -f /tmp/homehook-lp-snapshot.json
+}
+
 # blockSystemApp/releaseBlockSystemApp clears EIM's dynamic launch points for visible:false HDMI apps; put any missing ones back
 restore_input_launch_points () {
   if command -v python3 >/dev/null 2>&1; then
-    python3 - "$LUNA" <<'PY' 2>>"$LOG"
+    python3 - "$LUNA" "$EXT_INPUT_APPS" <<'PY' 2>>"$LOG"
 import json, os, subprocess, sys
 luna_bin = sys.argv[1]
+ext_apps = set((sys.argv[2] if len(sys.argv) > 2 else "").split())
+snapshot_path = "/tmp/homehook-lp-snapshot.json"
 def call(uri, payload, app):
     out = subprocess.check_output(
         [luna_bin, "-n", "1", "-w", "4000", "-a", app, uri, json.dumps(payload)],
@@ -1123,7 +1131,11 @@ try:
     lps = call("luna://com.webos.applicationManager/listLaunchPoints", {}, "com.webos.surfacemanager")
 except Exception:
     sys.exit(0)
-have = {lp.get("id") for lp in lps.get("launchPoints", [])}
+try:
+    snap = json.load(open(snapshot_path, encoding="utf-8"))
+except Exception:
+    snap = {}
+have = {lp.get("id") for lp in lps.get("launchPoints", []) if isinstance(lp, dict)}
 for dev in eim.get("devices", []):
     app_id = dev.get("appId") or ""
     if not app_id or app_id in have:
@@ -1151,14 +1163,38 @@ for dev in eim.get("devices", []):
     }
     try:
         call("luna://com.webos.applicationManager/addLaunchPoint", payload, "com.webos.service.eim")
+        have.add(app_id)
+    except Exception:
+        pass
+snap_lps = snap.get("launchPoints", []) if isinstance(snap, dict) else []
+for lp in snap_lps:
+    if not isinstance(lp, dict):
+        continue
+    app_id = lp.get("id") or ""
+    if not app_id or app_id not in ext_apps or app_id in have:
+        continue
+    payload = {
+        "id": app_id,
+        "title": lp.get("title") or app_id,
+        "icon": lp.get("icon") or "",
+        "largeIcon": lp.get("largeIcon") or "",
+        "mediumLargeIcon": lp.get("mediumLargeIcon") or "",
+        "iconColor": lp.get("iconColor") or "#6d757f",
+        "removable": bool(lp.get("removable", False)),
+    }
+    try:
+        call("luna://com.webos.applicationManager/addLaunchPoint", payload, "com.webos.surfacemanager")
+        have.add(app_id)
     except Exception:
         pass
 PY
   elif command -v node >/dev/null 2>&1; then
-    node - "$LUNA" <<'JS' 2>>"$LOG"
+    node - "$LUNA" "$EXT_INPUT_APPS" <<'JS' 2>>"$LOG"
 const fs = require('fs');
 const { execFileSync } = require('child_process');
 const lunaBin = process.argv[2];
+const extApps = new Set((process.argv[3] || '').split(/\s+/).filter(Boolean));
+const snapshotPath = '/tmp/homehook-lp-snapshot.json';
 function call(uri, payload, app) {
   const out = execFileSync(lunaBin, ['-n', '1', '-w', '4000', '-a', app, uri, JSON.stringify(payload)], { stdio: ['ignore', 'pipe', 'ignore'], encoding: 'utf8' });
   return JSON.parse(out);
@@ -1168,7 +1204,7 @@ try {
   eim = call('luna://com.webos.service.eim/getAllInputStatus', {}, 'com.webos.surfacemanager');
   lps = call('luna://com.webos.applicationManager/listLaunchPoints', {}, 'com.webos.surfacemanager');
 } catch (e) { process.exit(0); }
-const have = new Set((lps.launchPoints || []).map(lp => lp.id));
+const have = new Set((lps.launchPoints || []).filter(lp => lp && typeof lp === 'object').map(lp => lp.id));
 for (const dev of (eim.devices || [])) {
   const appId = dev.appId || '';
   if (!appId || have.has(appId)) continue;
@@ -1185,6 +1221,26 @@ for (const dev of (eim.devices || [])) {
     call('luna://com.webos.applicationManager/addLaunchPoint', {
       id: appId, title, icon: mini, largeIcon: large, mediumLargeIcon: med, iconColor: '#6d757f', removable: false,
     }, 'com.webos.service.eim');
+    have.add(appId);
+  } catch (e) {}
+}
+let snap = {};
+try { snap = JSON.parse(fs.readFileSync(snapshotPath, 'utf8')); } catch (e) {}
+for (const lp of (Array.isArray(snap.launchPoints) ? snap.launchPoints : [])) {
+  if (!lp || typeof lp !== 'object') continue;
+  const appId = lp.id || '';
+  if (!appId || !extApps.has(appId) || have.has(appId)) continue;
+  try {
+    call('luna://com.webos.applicationManager/addLaunchPoint', {
+      id: appId,
+      title: lp.title || appId,
+      icon: lp.icon || '',
+      largeIcon: lp.largeIcon || '',
+      mediumLargeIcon: lp.mediumLargeIcon || '',
+      iconColor: lp.iconColor || '#6d757f',
+      removable: !!lp.removable,
+    }, 'com.webos.surfacemanager');
+    have.add(appId);
   } catch (e) {}
 }
 JS
@@ -1192,6 +1248,7 @@ JS
 }
 
 hdmi_splash_on () {
+  snapshot_launch_points
   fg=$(foreground)
   any=0
   for id in $EXT_INPUT_APPS; do
@@ -1220,6 +1277,7 @@ hdmi_splash_on () {
 }
 
 hdmi_splash_off () {
+  snapshot_launch_points
   fg=$(foreground)
   any=0
   for id in $EXT_INPUT_APPS; do
@@ -1368,8 +1426,8 @@ for k in APP_KEYS:
     if t == 'disable':
         want[k] = {'action': 'ignore'}
     elif isinstance(t, str) and re.match(r'^[A-Za-z0-9._-]+$', t) and t != 'default':
-        is_source = t.startswith('com.webos.app.hdmi') or t.startswith('com.webos.app.externalinput.') or t == 'com.webos.app.livetv'
-        if use_switch and is_source:
+        excluded = t.startswith('com.samrenfrew.lumen') or t in ('com.palm.app.settings', 'com.webos.app.volume')
+        if use_switch and not excluded:
             want[k] = {'action': 'launch', 'id': 'com.samrenfrew.lumen.native.overlay', 'params': {'mode': 'switch', 'target': t}}
         else:
             want[k] = {'action': 'launch', 'id': t}
@@ -1410,8 +1468,8 @@ PY
         if (t === "disable") {
           want[k] = { action: "ignore" };
         } else if (typeof t === "string" && /^[A-Za-z0-9._-]+$/.test(t) && t !== "default") {
-          var isSource = t.indexOf("com.webos.app.hdmi") === 0 || t.indexOf("com.webos.app.externalinput.") === 0 || t === "com.webos.app.livetv";
-          if (useSwitch && isSource) want[k] = { action: "launch", id: "com.samrenfrew.lumen.native.overlay", params: { mode: "switch", target: t } };
+          var excluded = t.indexOf("com.samrenfrew.lumen") === 0 || t === "com.palm.app.settings" || t === "com.webos.app.volume";
+          if (useSwitch && !excluded) want[k] = { action: "launch", id: "com.samrenfrew.lumen.native.overlay", params: { mode: "switch", target: t } };
           else want[k] = { action: "launch", id: t };
         } else {
           delete want[k];
@@ -1470,7 +1528,7 @@ case "$1" in
   shield-pointer) case "$2" in on) shield_pointer_on ;; off) shield_pointer_off ;; reconnect) shield_pointer_reconnect ;; *) echo "usage: shield-pointer on|off|reconnect"; exit 2 ;; esac ;;
   lg-home) lg_home ;;
   lg-home-return) lg_home_return ;;
-  reread-input) case "$2" in com.webos.app.hdmi*|com.webos.app.externalinput.*) reread "$2"; restore_input_launch_points ;; *) echo "usage: reread-input com.webos.app.hdmi* | com.webos.app.externalinput.*"; exit 2 ;; esac ;;
+  reread-input) case "$2" in com.webos.app.hdmi*|com.webos.app.externalinput.*|com.webos.app.livetv) snapshot_launch_points; reread "$2"; restore_input_launch_points ;; *) echo "usage: reread-input com.webos.app.hdmi* | com.webos.app.externalinput.* | com.webos.app.livetv"; exit 2 ;; esac ;;
   hdmi-splash-on) hdmi_splash_on ;;
   hdmi-splash-off) hdmi_splash_off ;;
   guard) do_guard ;;

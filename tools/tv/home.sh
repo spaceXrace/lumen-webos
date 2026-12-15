@@ -8,6 +8,12 @@
 HOME_ID=com.samrenfrew.lumen.native
 OVERLAY=com.samrenfrew.lumen.native.overlay
 LAUNCH=luna://com.webos.applicationManager/launch
+: > /tmp/homehook-home-pressed 2>/dev/null || true
+for p in /proc/[0-9]*; do
+  case "$(tr '\0' ' ' < "$p/cmdline" 2>/dev/null)" in
+    *shield-pointer.py*) kill -USR1 "${p#/proc/}" 2>/dev/null ;;
+  esac
+done
 up=0
 for f in /tmp/lumen-saver-*/showing; do
   [ -f "$f" ] || continue
@@ -18,7 +24,7 @@ for f in /tmp/lumen-saver-*/showing; do
 done
 app=$(luna-send -n 1 luna://com.webos.applicationManager/getForegroundAppInfo '{}' </dev/null 2>/dev/null | sed -n 's/.*"appId":"\([^"]*\)".*/\1/p')
 [ "$up" = 1 ] || case "$app" in
-  ''|com.samrenfrew.lumen|com.samrenfrew.lumen.*|com.webos.app.home) exec luna-send -n 1 $LAUNCH "{\"id\":\"$HOME_ID\"}" </dev/null >/dev/null 2>&1 ;;
+  ''|com.samrenfrew.lumen|com.samrenfrew.lumen.native|com.samrenfrew.lumen.native.*|com.webos.app.home) exec luna-send -n 1 $LAUNCH "{\"id\":\"$HOME_ID\"}" </dev/null >/dev/null 2>&1 ;;
 esac
 printf '%s' "$app" | grep -qE '^[A-Za-z0-9._-]+$' || app=""
 exec luna-send -n 1 $LAUNCH "{\"id\":\"$OVERLAY\",\"params\":{\"mode\":\"dock\",\"app\":\"$app\"}}" </dev/null >/dev/null 2>&1

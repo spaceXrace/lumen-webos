@@ -786,7 +786,7 @@ impl App {
             control_center::Outcome::Open(id) => {
                 let now = ticks();
                 let panel_input = self.panel.as_ref().and_then(|p| p.focused_input_origin(now));
-                if self.side == Some(side_apps::Side::Quick) && transition::is_source_app(&id) {
+                if self.side == Some(side_apps::Side::Quick) && transition::uses_switch_veil(&id) {
                     let label = panel_input.map(|(_, label)| label).unwrap_or_default();
                     self.panel = None;
                     self.start_switch_in_place(id, label);
