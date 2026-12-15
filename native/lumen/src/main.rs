@@ -1430,6 +1430,9 @@ impl App {
                 self.hidden = false;
                 self.redraw = true;
                 self.read_open_apps();
+                if self.side.is_none() && !self.alone {
+                    self.refresh_launch_points();
+                }
                 note!("shown");
                 if was_hidden
                     && !from_dock

@@ -1106,6 +1106,91 @@ hdmi_splash_cached_ok () {
     | tr -d '\n ' | grep -q '"noSplashOnLaunch":true'
 }
 
+# blockSystemApp/releaseBlockSystemApp clears EIM's dynamic launch points for visible:false HDMI apps; put any missing ones back
+restore_input_launch_points () {
+  if command -v python3 >/dev/null 2>&1; then
+    python3 - "$LUNA" <<'PY' 2>>"$LOG"
+import json, os, subprocess, sys
+luna_bin = sys.argv[1]
+def call(uri, payload, app):
+    out = subprocess.check_output(
+        [luna_bin, "-n", "1", "-w", "4000", "-a", app, uri, json.dumps(payload)],
+        stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True,
+    )
+    return json.loads(out)
+try:
+    eim = call("luna://com.webos.service.eim/getAllInputStatus", {}, "com.webos.surfacemanager")
+    lps = call("luna://com.webos.applicationManager/listLaunchPoints", {}, "com.webos.surfacemanager")
+except Exception:
+    sys.exit(0)
+have = {lp.get("id") for lp in lps.get("launchPoints", [])}
+for dev in eim.get("devices", []):
+    app_id = dev.get("appId") or ""
+    if not app_id or app_id in have:
+        continue
+    title = dev.get("label") or dev.get("id") or app_id
+    icon_name = dev.get("icon") or ""
+    small_prefix = dev.get("iconPrefix") or "/usr/palm/plugins/inputapps/assets/small/"
+    large = f"/usr/palm/plugins/inputapps/assets/home/largeIcon/{icon_name}" if icon_name else ""
+    med = f"/usr/palm/plugins/inputapps/assets/home/mediumLargeIcon/{icon_name}" if icon_name else ""
+    mini = f"/usr/palm/plugins/inputapps/assets/home/miniicon/{icon_name}" if icon_name else ""
+    if not large or not os.path.isfile(large):
+        large = (small_prefix + icon_name) if icon_name else ""
+    if not med or not os.path.isfile(med):
+        med = large
+    if not mini or not os.path.isfile(mini):
+        mini = (small_prefix + icon_name) if icon_name else ""
+    payload = {
+        "id": app_id,
+        "title": title,
+        "icon": mini,
+        "largeIcon": large,
+        "mediumLargeIcon": med,
+        "iconColor": "#6d757f",
+        "removable": False,
+    }
+    try:
+        call("luna://com.webos.applicationManager/addLaunchPoint", payload, "com.webos.service.eim")
+    except Exception:
+        pass
+PY
+  elif command -v node >/dev/null 2>&1; then
+    node - "$LUNA" <<'JS' 2>>"$LOG"
+const fs = require('fs');
+const { execFileSync } = require('child_process');
+const lunaBin = process.argv[2];
+function call(uri, payload, app) {
+  const out = execFileSync(lunaBin, ['-n', '1', '-w', '4000', '-a', app, uri, JSON.stringify(payload)], { stdio: ['ignore', 'pipe', 'ignore'], encoding: 'utf8' });
+  return JSON.parse(out);
+}
+let eim, lps;
+try {
+  eim = call('luna://com.webos.service.eim/getAllInputStatus', {}, 'com.webos.surfacemanager');
+  lps = call('luna://com.webos.applicationManager/listLaunchPoints', {}, 'com.webos.surfacemanager');
+} catch (e) { process.exit(0); }
+const have = new Set((lps.launchPoints || []).map(lp => lp.id));
+for (const dev of (eim.devices || [])) {
+  const appId = dev.appId || '';
+  if (!appId || have.has(appId)) continue;
+  const title = dev.label || dev.id || appId;
+  const iconName = dev.icon || '';
+  const smallPrefix = dev.iconPrefix || '/usr/palm/plugins/inputapps/assets/small/';
+  let large = iconName ? '/usr/palm/plugins/inputapps/assets/home/largeIcon/' + iconName : '';
+  let med = iconName ? '/usr/palm/plugins/inputapps/assets/home/mediumLargeIcon/' + iconName : '';
+  let mini = iconName ? '/usr/palm/plugins/inputapps/assets/home/miniicon/' + iconName : '';
+  if (!large || !fs.existsSync(large)) large = iconName ? smallPrefix + iconName : '';
+  if (!med || !fs.existsSync(med)) med = large;
+  if (!mini || !fs.existsSync(mini)) mini = iconName ? smallPrefix + iconName : '';
+  try {
+    call('luna://com.webos.applicationManager/addLaunchPoint', {
+      id: appId, title, icon: mini, largeIcon: large, mediumLargeIcon: med, iconColor: '#6d757f', removable: false,
+    }, 'com.webos.service.eim');
+  } catch (e) {}
+}
+JS
+  fi
+}
+
 hdmi_splash_on () {
   fg=$(foreground)
   any=0
@@ -1129,6 +1214,7 @@ hdmi_splash_on () {
       fi
     fi
   done
+  restore_input_launch_points
   [ "$any" = 1 ] && say "hdmi-splash: on"
   return 0
 }
@@ -1147,6 +1233,7 @@ hdmi_splash_off () {
       fi
     fi
   done
+  restore_input_launch_points
   [ "$any" = 1 ] && say "hdmi-splash: off"
   return 0
 }
@@ -1383,7 +1470,7 @@ case "$1" in
   shield-pointer) case "$2" in on) shield_pointer_on ;; off) shield_pointer_off ;; reconnect) shield_pointer_reconnect ;; *) echo "usage: shield-pointer on|off|reconnect"; exit 2 ;; esac ;;
   lg-home) lg_home ;;
   lg-home-return) lg_home_return ;;
-  reread-input) case "$2" in com.webos.app.hdmi*|com.webos.app.externalinput.*) reread "$2" ;; *) echo "usage: reread-input com.webos.app.hdmi* | com.webos.app.externalinput.*"; exit 2 ;; esac ;;
+  reread-input) case "$2" in com.webos.app.hdmi*|com.webos.app.externalinput.*) reread "$2"; restore_input_launch_points ;; *) echo "usage: reread-input com.webos.app.hdmi* | com.webos.app.externalinput.*"; exit 2 ;; esac ;;
   hdmi-splash-on) hdmi_splash_on ;;
   hdmi-splash-off) hdmi_splash_off ;;
   guard) do_guard ;;
