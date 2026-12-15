@@ -23,7 +23,6 @@ import errno
 import fcntl
 import json
 import os
-import pty
 import select
 import signal
 import socket
@@ -31,7 +30,6 @@ import struct
 import subprocess
 import sys
 import time
-import tty
 
 # ---- evdev constants (32-bit userspace on LG webOS: struct input_event = 16 bytes) ----
 INPUT_EVENT_FMT = "llHHi"
@@ -628,12 +626,8 @@ def find_mrcu_device(preferred: str) -> str:
 
 
 def start_luna_window_watcher():
-    master_fd, slave_fd = pty.openpty()
+    master_fd, slave_fd = os.openpty()
     try:
-        try:
-            tty.setraw(slave_fd)
-        except Exception:
-            pass
         proc = subprocess.Popen(
             [
                 "luna-send",

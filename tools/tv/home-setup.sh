@@ -309,6 +309,20 @@ reread () {
   done
   return 1
 }
+
+# input apps (hdmi1..4, livetv) sit in listLaunchPoints, so blockSystemApp requires forceBlockSystemApp:true; callers restore launchPoints right after
+reread_force () {
+  a="$1"
+  f=; grep -q forceBlockSystemApp "$BLOCK_SCHEMA" 2>/dev/null && f=',"forceBlockSystemApp":true'
+  $LUNA -n 1 -w 8000 luna://com.webos.applicationManager/blockSystemApp "{\"id\":\"$a\"$f}" </dev/null >/dev/null 2>&1
+  for i in 1 2 3; do
+    if $LUNA -n 1 -w 8000 luna://com.webos.applicationManager/releaseBlockSystemApp "{\"id\":\"$a\"}" </dev/null 2>/dev/null | grep -q '"returnValue": *true'; then
+      return 0
+    fi
+    sleep 1
+  done
+  return 1
+}
 sam_type () { $LUNA -n 1 -w 8000 luna://com.webos.applicationManager/getAppInfo "{\"id\":\"${1:-$LGHOME}\"}" 2>/dev/null | tr -d '\n ' | sed -n 's/.*"type":"\([^"]*\)".*/\1/p'; }
 
 # the stand-in: a blank page under LG Home's id that opens Lumen whenever it is shown, so Lumen stays one app
@@ -1265,7 +1279,7 @@ hdmi_splash_on () {
       if [ "$id" = "$fg" ]; then
         queue_unique "$STALE_REREAD" "$id"
       else
-        if ! reread "$id" || ! hdmi_splash_cached_ok "$id"; then
+        if ! reread_force "$id" || ! hdmi_splash_cached_ok "$id"; then
           queue_unique "$STALE_REREAD" "$id"
         fi
       fi
@@ -1287,7 +1301,7 @@ hdmi_splash_off () {
       if [ "$id" = "$fg" ]; then
         queue_unique "$STALE_REREAD" "$id"
       else
-        reread "$id" || queue_unique "$STALE_REREAD" "$id"
+        reread_force "$id" || queue_unique "$STALE_REREAD" "$id"
       fi
     fi
   done
@@ -1528,7 +1542,7 @@ case "$1" in
   shield-pointer) case "$2" in on) shield_pointer_on ;; off) shield_pointer_off ;; reconnect) shield_pointer_reconnect ;; *) echo "usage: shield-pointer on|off|reconnect"; exit 2 ;; esac ;;
   lg-home) lg_home ;;
   lg-home-return) lg_home_return ;;
-  reread-input) case "$2" in com.webos.app.hdmi*|com.webos.app.externalinput.*|com.webos.app.livetv) snapshot_launch_points; reread "$2"; restore_input_launch_points ;; *) echo "usage: reread-input com.webos.app.hdmi* | com.webos.app.externalinput.* | com.webos.app.livetv"; exit 2 ;; esac ;;
+  reread-input) case "$2" in com.webos.app.hdmi*|com.webos.app.externalinput.*|com.webos.app.livetv) snapshot_launch_points; reread_force "$2"; restore_input_launch_points ;; *) echo "usage: reread-input com.webos.app.hdmi* | com.webos.app.externalinput.* | com.webos.app.livetv"; exit 2 ;; esac ;;
   hdmi-splash-on) hdmi_splash_on ;;
   hdmi-splash-off) hdmi_splash_off ;;
   guard) do_guard ;;
