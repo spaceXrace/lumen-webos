@@ -366,19 +366,15 @@ uniform float u_open;
 uniform float u_soft;
 void main() {
   float open = clamp(u_open, 0.0, 1.0);
-  if (open <= 0.001) {
-    gl_FragColor = vec4(0.0, 0.0, 0.0, u_alpha);
-    return;
-  }
   if (open >= 0.999) {
     gl_FragColor = vec4(0.0);
     return;
   }
-  vec2 p = v_uv - vec2(0.5);
-  float d = rr(p, vec2(0.5) * open, 0.14 * open);
   float soft = max(u_soft, 0.001);
+  vec2 p = v_uv - vec2(0.5);
+  float d = rr(p, vec2(0.5) * open, 0.12 * open) + soft * (1.0 - smoothstep(0.0, 0.28, open));
   float inside = smoothstep(0.0, soft, d);
-  float fade = 1.0 - smoothstep(0.78, 1.0, open);
+  float fade = 1.0 - smoothstep(0.75, 1.0, open);
   gl_FragColor = vec4(0.0, 0.0, 0.0, clamp(u_alpha * inside * fade, 0.0, 1.0));
 }
 "#;

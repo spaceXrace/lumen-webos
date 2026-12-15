@@ -195,11 +195,11 @@ impl HomeLaunch {
         let pw = o.w + (DESIGN_W - o.w) * t;
         let ph = o.h + (DESIGN_H - o.h) * t;
         let pr = (o.radius * (1.0 - t)).max(0.0);
-        let rim_a = 0.24 * (p * std::f32::consts::PI).sin().max(0.0) * (1.0 - p);
+        let rim_a = 0.28 * (p * std::f32::consts::PI).sin().max(0.0) * (1.0 - p);
         if rim_a > 0.001 {
             d.fill(px - 2.0, py - 2.0, pw + 4.0, ph + 4.0, pr + 2.0, [1.0, 1.0, 1.0, rim_a]);
         }
-        let inner_a = (0.35 + 0.65 * p).min(1.0);
+        let inner_a = (0.86 + 0.14 * p).min(1.0);
         d.fill(px, py, pw, ph, pr, [0.0, 0.0, 0.0, inner_a]);
     }
 }
@@ -534,7 +534,11 @@ impl SwitchVeil {
             VeilPhase::Unveil => {
                 let open = self.unveil_open(now);
                 let alpha = self.unveil_alpha(now);
-                d.aperture_veil(alpha, open, 0.30);
+                if self.reduce_motion {
+                    d.fill(0.0, 0.0, DESIGN_W, DESIGN_H, 0.0, [0.0, 0.0, 0.0, alpha]);
+                } else {
+                    d.aperture_veil(alpha, open, 0.30);
+                }
             }
         }
     }

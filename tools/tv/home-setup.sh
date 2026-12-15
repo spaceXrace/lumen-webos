@@ -1115,7 +1115,7 @@ hdmi_splash_on () {
       if [ "$id" = "$fg" ]; then
         queue_unique "$STALE_REREAD" "$id"
       else
-        reread "$id"
+        reread "$id" || queue_unique "$STALE_REREAD" "$id"
       fi
     fi
   done
@@ -1133,7 +1133,7 @@ hdmi_splash_off () {
       if [ "$id" = "$fg" ]; then
         queue_unique "$STALE_REREAD" "$id"
       else
-        reread "$id"
+        reread "$id" || queue_unique "$STALE_REREAD" "$id"
       fi
     fi
   done
