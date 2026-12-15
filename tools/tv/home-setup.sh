@@ -66,7 +66,7 @@ INPUT_BANNER_OLD="/usr/palm/applications/com.webos.app.inputcommon/qml/Interface
 BANNER_MOUNT_STAMP=/tmp/homehook-banner-mounted
 STALE_INPUTS=/tmp/homehook-stale-inputs
 STALE_REREAD=/tmp/homehook-stale-reread
-EXT_INPUT_APPS="com.webos.app.hdmi1 com.webos.app.hdmi2 com.webos.app.hdmi3 com.webos.app.hdmi4 com.webos.app.externalinput.av1 com.webos.app.externalinput.av2 com.webos.app.externalinput.component com.webos.app.livetv"
+EXT_INPUT_APPS="com.webos.app.hdmi1 com.webos.app.hdmi2 com.webos.app.hdmi3 com.webos.app.hdmi4 com.webos.app.externalinput.av1 com.webos.app.externalinput.av2 com.webos.app.externalinput.component"
 HDMI_SPLASH_DIR="$HH/hdmi-splash"
 SAVER=com.samrenfrew.lumen.native.saver   # or Lumen Overlay when installed, which is the screensaver when launched with no mode
 SAVER_MAIN=lumen-saver
@@ -1542,7 +1542,7 @@ case "$1" in
   shield-pointer) case "$2" in on) shield_pointer_on ;; off) shield_pointer_off ;; reconnect) shield_pointer_reconnect ;; *) echo "usage: shield-pointer on|off|reconnect"; exit 2 ;; esac ;;
   lg-home) lg_home ;;
   lg-home-return) lg_home_return ;;
-  reread-input) case "$2" in com.webos.app.hdmi*|com.webos.app.externalinput.*|com.webos.app.livetv) snapshot_launch_points; reread_force "$2"; restore_input_launch_points ;; *) echo "usage: reread-input com.webos.app.hdmi* | com.webos.app.externalinput.* | com.webos.app.livetv"; exit 2 ;; esac ;;
+  reread-input) case "$2" in com.webos.app.hdmi*|com.webos.app.externalinput.*) snapshot_launch_points; reread_force "$2"; restore_input_launch_points ;; *) echo "usage: reread-input com.webos.app.hdmi* | com.webos.app.externalinput.*"; exit 2 ;; esac ;;
   hdmi-splash-on) hdmi_splash_on ;;
   hdmi-splash-off) hdmi_splash_off ;;
   guard) do_guard ;;
