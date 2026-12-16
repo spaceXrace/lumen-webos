@@ -7,7 +7,9 @@ import {inputLogoUrl} from './inputLogos';
 
 const INPUT_ICON_DIR = 'icons/inputs/';
 
-export function appTile (app: AppEntry): TileModel {
+export function appTile (app: AppEntry, inputLogos: Record<string, string> = {}): TileModel {
+	const art = inputLogoUrl(inputLogos[app.id]);
+	if (art) return {key: app.id, label: app.title, color: app.color, artUrl: art};
 	return {key: app.id, label: app.title, imageUrl: app.iconUrl, color: app.color, plain: app.plain, glyph: app.glyph};
 }
 

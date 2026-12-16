@@ -504,8 +504,8 @@ export function App () {
 
 
 	const folderTiles = useMemo(
-		() => config.folders.map((f) => ({name: f.name, items: pickInOrder(allApps, f.appIds, (a) => a.id).map(appTile)})).filter((f) => f.items.length > 0),
-		[allApps, config.folders]
+		() => config.folders.map((f) => ({name: f.name, items: pickInOrder(allApps, f.appIds, (a) => a.id).map((a) => appTile(a, config.inputLogos))})).filter((f) => f.items.length > 0),
+		[allApps, config.folders, config.inputLogos]
 	);
 	const folderMap = useMemo(() => {
 		const map: Record<string, TileModel[]> = {};
@@ -516,9 +516,9 @@ export function App () {
 	const homeTiles = useMemo(() => {
 		const inFolder = config.folders.reduce((all, f) => all.concat(f.appIds), [] as string[]);
 		const open = (id: string) => running.indexOf(id) !== -1;
-		return shownApps.filter((a) => inFolder.indexOf(a.id) === -1).map((a): TileModel => ({...appTile(a), running: open(a.id)}))
-			.concat(folderTiles.map((f): TileModel => ({key: 'folder:' + f.name, label: f.name, color: '#3b4256', children: f.items.map((t) => t.imageUrl), running: f.items.some((t) => open(t.key))})));
-	}, [shownApps, folderTiles, config.folders, running]);
+		return shownApps.filter((a) => inFolder.indexOf(a.id) === -1).map((a): TileModel => ({...appTile(a, config.inputLogos), running: open(a.id)}))
+			.concat(folderTiles.map((f): TileModel => ({key: 'folder:' + f.name, label: f.name, color: '#3b4256', children: f.items.map((t) => t.artUrl || t.imageUrl), running: f.items.some((t) => open(t.key))})));
+	}, [shownApps, folderTiles, config.folders, config.inputLogos, running]);
 
 	// the first row (in the glass bar) holds config.firstRow apps; the rest make a grid of rows as wide below it, like the tvOS home screen
 	// (the grid rows are 'dock', 'dock:1', 'dock:2'...)
@@ -575,7 +575,7 @@ export function App () {
 	const tabs: SettingsTab[] = useMemo(() => {
 		if (!inSettings) return [];
 		const list: SettingsTab[] = [
-			{id: ROW.apps, label: 'Apps', glyph: 'grid', noun: 'apps', items: allApps.map(appTile), shown: shownApps.map(appTile)},
+			{id: ROW.apps, label: 'Apps', glyph: 'grid', noun: 'apps', items: allApps.map((a) => appTile(a, config.inputLogos)), shown: shownApps.map((a) => appTile(a, config.inputLogos))},
 			{id: ROW.sources, label: 'Sources', glyph: 'inputs', noun: 'sources', items: inputs.map((s) => inputTile(s, config.inputLogos)), shown: shownInputs.map((s) => inputTile(s, config.inputLogos))}
 		];
 		// the Live TV row's channels: every channel, the row's ticked, in the row's order

@@ -73,10 +73,10 @@ export function Tile ({model, focused, lifted, checked, dimmed, onHover, onActiv
 			<div class="tile__box" style={model.color && (!model.imageUrl || model.plain) ? {background: model.color} : undefined}>
 				{model.children
 					? <div class="tile__folder">{model.children.slice(0, 4).map((u, i) => <div key={i} class="tile__mini" style={u ? {backgroundImage: `url("${u}")`} : undefined} />)}</div>
-					: model.imageUrl
-					? <img class={model.plain ? 'tile__image tile__image--icon' : 'tile__image'} src={model.imageUrl} alt="" decoding="async" />
 					: model.artUrl
 						? <img class="tile__image" src={model.artUrl} alt="" decoding="async" />
+						: model.imageUrl
+					? <img class={model.plain ? 'tile__image tile__image--icon' : 'tile__image'} src={model.imageUrl} alt="" decoding="async" />
 						: model.glyphImageUrl
 						? <img class="tile__image tile__image--glyph" src={model.glyphImageUrl} alt="" decoding="async" />
 						: model.wordmark

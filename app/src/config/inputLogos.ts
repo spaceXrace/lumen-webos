@@ -46,12 +46,6 @@ export const INPUT_LOGOS: InputLogo[] = [
 		"file": "psp.png"
 	},
 	{
-		"id": "psvita",
-		"group": "Game Consoles",
-		"title": "PlayStation Vita",
-		"file": "psvita.png"
-	},
-	{
 		"id": "xbox-series",
 		"group": "Game Consoles",
 		"title": "Xbox Series X|S",
@@ -82,6 +76,12 @@ export const INPUT_LOGOS: InputLogo[] = [
 		"file": "switch2.png"
 	},
 	{
+		"id": "switch-text",
+		"group": "Game Consoles",
+		"title": "Nintendo Switch (Label)",
+		"file": "switch-text.png"
+	},
+	{
 		"id": "switch",
 		"group": "Game Consoles",
 		"title": "Nintendo Switch",
@@ -100,18 +100,6 @@ export const INPUT_LOGOS: InputLogo[] = [
 		"file": "wii.png"
 	},
 	{
-		"id": "gamecube",
-		"group": "Game Consoles",
-		"title": "Nintendo GameCube",
-		"file": "gamecube.png"
-	},
-	{
-		"id": "n64",
-		"group": "Game Consoles",
-		"title": "Nintendo 64",
-		"file": "n64.png"
-	},
-	{
 		"id": "snes",
 		"group": "Game Consoles",
 		"title": "Super Nintendo",
@@ -122,24 +110,6 @@ export const INPUT_LOGOS: InputLogo[] = [
 		"group": "Game Consoles",
 		"title": "Nintendo NES",
 		"file": "nes.png"
-	},
-	{
-		"id": "3ds",
-		"group": "Game Consoles",
-		"title": "Nintendo 3DS",
-		"file": "3ds.png"
-	},
-	{
-		"id": "ds",
-		"group": "Game Consoles",
-		"title": "Nintendo DS",
-		"file": "ds.png"
-	},
-	{
-		"id": "gameboy",
-		"group": "Game Consoles",
-		"title": "Game Boy",
-		"file": "gameboy.png"
 	},
 	{
 		"id": "steam-machine",
@@ -202,16 +172,10 @@ export const INPUT_LOGOS: InputLogo[] = [
 		"file": "shield.png"
 	},
 	{
-		"id": "fire-tv-stick",
+		"id": "fire-tv",
 		"group": "Streaming Boxes",
-		"title": "Fire TV Stick",
-		"file": "fire-tv-stick.png"
-	},
-	{
-		"id": "fire-tv-cube",
-		"group": "Streaming Boxes",
-		"title": "Fire TV Cube",
-		"file": "fire-tv-cube.png"
+		"title": "Fire TV",
+		"file": "fire-tv.png"
 	},
 	{
 		"id": "apple-tv",
@@ -442,24 +406,6 @@ export const INPUT_LOGOS: InputLogo[] = [
 		"file": "bose.png"
 	},
 	{
-		"id": "dolby-atmos",
-		"group": "Audio & Home Cinema",
-		"title": "Dolby Atmos",
-		"file": "dolby-atmos.png"
-	},
-	{
-		"id": "speakers",
-		"group": "Audio & Home Cinema",
-		"title": "Speakers",
-		"file": "speakers.png"
-	},
-	{
-		"id": "headphones",
-		"group": "Audio & Home Cinema",
-		"title": "Headphones",
-		"file": "headphones.png"
-	},
-	{
 		"id": "denon",
 		"group": "Audio & Home Cinema",
 		"title": "Denon",
@@ -542,29 +488,5 @@ export const INPUT_LOGOS: InputLogo[] = [
 		"group": "Other",
 		"title": "Live TV",
 		"file": "live-tv.png"
-	},
-	{
-		"id": "lg-tv",
-		"group": "Other",
-		"title": "LG TV",
-		"file": "lg-tv.png"
-	},
-	{
-		"id": "samsung-tv",
-		"group": "Other",
-		"title": "Samsung TV",
-		"file": "samsung-tv.png"
-	},
-	{
-		"id": "sony-tv",
-		"group": "Other",
-		"title": "Sony TV",
-		"file": "sony-tv.png"
-	},
-	{
-		"id": "retro-console",
-		"group": "Other",
-		"title": "Retro Console",
-		"file": "retro-console.png"
 	}
 ];
