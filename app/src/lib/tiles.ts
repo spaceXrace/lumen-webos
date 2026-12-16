@@ -3,6 +3,7 @@
 import type {AppEntry} from './apps';
 import type {InputSource} from './inputs';
 import type {TileModel} from '../components/Tile';
+import {inputLogoUrl} from './inputLogos';
 
 const INPUT_ICON_DIR = 'icons/inputs/';
 
@@ -10,8 +11,9 @@ export function appTile (app: AppEntry): TileModel {
 	return {key: app.id, label: app.title, imageUrl: app.iconUrl, color: app.color, plain: app.plain, glyph: app.glyph};
 }
 
-export function inputTile (input: InputSource): TileModel {
-	return {key: input.appId, label: input.label, glyphImageUrl: INPUT_ICON_DIR + input.icon};
+export function inputTile (input: InputSource, inputLogos: Record<string, string> = {}): TileModel {
+	const art = inputLogoUrl(inputLogos[input.appId]);
+	return {key: input.appId, label: input.label, glyphImageUrl: INPUT_ICON_DIR + input.icon, ...(art ? {artUrl: art} : {})};
 }
 
 /** Order `items` by an ID list, dropping IDs that no longer exist. */

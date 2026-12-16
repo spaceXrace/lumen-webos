@@ -20,6 +20,7 @@ mod liquid;
 mod message;
 mod live;
 mod livetv;
+mod input_logos;
 mod inputs;
 mod look;
 mod picker;
@@ -580,7 +581,9 @@ impl App {
         let wait = self.home.drip(pill, &self.draw.look, now);
         let origin_x = home::pill_left(pill) + home::PILL / 2.0;
         let sound = control_center::SoundConfig::from_settings(&self.settings);
-        self.panel = Some(control_center::ControlCenter::new(kind, clock, sound, &self.draw.look, wait, origin_x, now));
+        let panel = control_center::ControlCenter::new(kind, clock, sound, &self.draw.look, wait, origin_x, now)
+            .with_input_logos(self.settings.input_logos.clone());
+        self.panel = Some(panel);
         self.redraw = true;
     }
 

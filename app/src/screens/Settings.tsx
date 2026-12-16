@@ -11,6 +11,8 @@ import {TIMING} from '../config/constants';
 import {moveItem} from '../lib/order';
 import {LAYOUT} from '../theme/tokens';
 import {WallpaperPicker, WALLPAPER_COLUMNS, type WallpaperEntry} from '../components/WallpaperPicker';
+import {InputLogoPicker, INPUT_LOGO_COLUMNS, type InputLogoEntry, type InputLogoSource} from '../components/InputLogoPicker';
+import {INPUT_LOGO_CUSTOM, INPUT_LOGO_DEFAULT, INPUT_LOGO_URL, INPUT_LOGO_URL_PREFIX} from '../lib/inputLogos';
 
 export interface SettingsTab {
 	id: string;
@@ -34,9 +36,23 @@ export interface WallpaperTab {
 	summary?: string;
 }
 
+export interface InputLogosTab {
+	sources: InputLogoSource[];
+	/** folders of brand pictures; the Custom folder (TV icon and Image URL) is added by the picker */
+	categories: string[];
+	entries: {key: string; title: string; category: string; thumb?: string}[];
+	/** OK on a brand tile: store the logo id for this input ('' removes it) */
+	onPick: (inputKey: string, value: string) => void;
+	/** OK on the Image URL page: returns false when the address is not valid and the page should stay open */
+	onUrl: (inputKey: string, value: string) => boolean;
+	/** under Input pictures: what is set now */
+	summary?: string;
+}
+
 interface Props {
 	tabs: SettingsTab[];
 	wallpaper: WallpaperTab;
+	inputLogos: InputLogosTab;
 	options: OptionItem[];
 	active: boolean;
 	onToggle: (tabId: string, key: string) => void;
@@ -65,12 +81,15 @@ const GROUPS: {id: OptionGroup; label: string; glyph: GlyphName}[] = [
 	{id: 'system', label: 'System', glyph: 'gear'}
 ];
 const CHOOSE_WALLPAPER = 'choose-wallpaper';
+const INPUT_PICTURES = 'input-pictures';
 
 type Page =
 	| {kind: 'root'}
 	| {kind: 'group'; id: OptionGroup}
 	| {kind: 'grid'; tabId: string}
 	| {kind: 'wallpaper'}
+	| {kind: 'inputLogos'}
+	| {kind: 'input-url'; appId: string}
 	| {kind: 'choice'; optionId: string}
 	| {kind: 'text'; optionId: string};
 
@@ -80,8 +99,9 @@ interface Entry {
 	focus: number;
 }
 
-/** On a grid page focus is on the re-order button or the grid; on the wallpaper page, the category chips or the grid. */
-type Zone = 'button' | 'content' | 'chips';
+/** On a grid page focus is on the re-order button or the grid; on the wallpaper page, the category chips or the grid;
+ *  on Input pictures, the input chips, folder chips or the grid. */
+type Zone = 'button' | 'content' | 'chips' | 'sources' | 'folders';
 
 /** A tile that has been picked up in re-order mode, and the order to restore on Back. */
 interface Held {
@@ -93,7 +113,10 @@ const HINT = {
 	select: 'OK adds or removes an item · Hold OK to re-order · Back returns',
 	reorder: 'OK picks up an item · Hold OK or choose Done to finish',
 	holding: 'Arrows move it · OK puts it down · Back cancels',
-	wallpaper: 'Left and right change category · OK picks or unpicks · Back returns'
+	wallpaper: 'Left and right change category · OK picks or unpicks · Back returns',
+	inputSources: 'Left and right pick an input · Down chooses a folder · Back returns',
+	inputFolders: 'Left and right change folder · Up picks an input · Down chooses a picture',
+	inputGrid: 'OK sets the picture for this input · Up goes back to folders · Back returns'
 } as const;
 
 /** What a list page shows, and what OK on each row does. */
@@ -114,6 +137,7 @@ function startStack (): Entry[] {
 	if (!at) return stack;
 	if (at.indexOf('grid:') === 0) stack.push({page: {kind: 'grid', tabId: at.slice(5)}, focus: 0});
 	else if (at === 'wallpaper-picker') stack.push({page: {kind: 'wallpaper'}, focus: 0});
+	else if (at === 'input-pictures') stack.push({page: {kind: 'inputLogos'}, focus: 0});
 	else stack.push({page: {kind: 'group', id: at as OptionGroup}, focus: 0});
 	return stack;
 }
@@ -123,18 +147,21 @@ function startStack (): Entry[] {
  *  List pages: the top page, one page per option group, and a choices page for each list option.
  *  Grid pages (Apps, Sources, Channels): select mode, OK adds/removes an item; re-order mode (hold OK, or the button) shows only
  *  what's on the home screen, in order: OK picks an item up, arrows move it, OK puts it down. Hold OK or press Done to leave. */
-export function Settings ({tabs, wallpaper, options, active, onToggle, onReorder, onOption, onChoose, onText, onClose}: Props) {
+export function Settings ({tabs, wallpaper, inputLogos, options, active, onToggle, onReorder, onOption, onChoose, onText, onClose}: Props) {
 	const [stack, setStack] = useState<Entry[]>(startStack);
 	// keys can arrive faster than renders: changes go through the latest stack, not the one this render saw
 	const latest = useRef(stack);
 	const commit = (next: Entry[]) => { latest.current = next; setStack(next); };
-	const [zone, setZone] = useState<Zone>('content');
+	const [zone, setZone] = useState<Zone>(() => (startStack().slice(-1)[0].page.kind === 'inputLogos' ? 'sources' : 'content'));
 	const [gridIndex, setGridIndex] = useState(0);
 	const [reordering, setReordering] = useState(false);
 	const [held, setHeld] = useState<Held | null>(null);
 	const [wpCat, setWpCat] = useState(0);
 	const [wpShown, setWpShown] = useState(0);      // the category the grid shows; it follows wpCat once the pill settles
 	const [wpIndex, setWpIndex] = useState(0);
+	const [ilpSourceAt, setIlpSourceAt] = useState(0);
+	const [ilpCat, setIlpCat] = useState(0);
+	const [ilpIndex, setIlpIndex] = useState(0);
 	const [typed, setTyped] = useState('');
 	const field = useRef<HTMLInputElement>(null);
 
@@ -142,10 +169,29 @@ export function Settings ({tabs, wallpaper, options, active, onToggle, onReorder
 	const page = top.page;
 	const tab = page.kind === 'grid' ? tabs.filter((t) => t.id === page.tabId)[0] : undefined;
 	const onWallpaper = page.kind === 'wallpaper';
+	const onInputLogos = page.kind === 'inputLogos';
 	const wpOf = (c: number) => wallpaper.entries.filter((e) => e.category === wallpaper.categories[c]);
 	const wpName = wallpaper.categories[wpShown];
 	const wpList = wpOf(wpShown);
+	const ilpCategories = inputLogos.categories.concat(INPUT_LOGO_CUSTOM);
+	const ilpSourceIndex = Math.min(ilpSourceAt, Math.max(0, inputLogos.sources.length - 1));
+	const ilpCatIndex = Math.min(ilpCat, ilpCategories.length - 1);
+	const ilpSource = inputLogos.sources[ilpSourceIndex];
+	const ilpCatName = ilpCategories[ilpCatIndex] || ilpCategories[0];
+	const ilpEntries: InputLogoEntry[] = ilpCatName === INPUT_LOGO_CUSTOM
+		? [
+			{key: INPUT_LOGO_DEFAULT, title: "TV's own icon", kind: 'default'},
+			{
+				key: INPUT_LOGO_URL,
+				title: ilpSource && ilpSource.current.indexOf(INPUT_LOGO_URL_PREFIX) === 0 ? 'Change image URL' : 'Add image URL',
+				kind: 'url',
+				thumb: ilpSource && ilpSource.current.indexOf(INPUT_LOGO_URL_PREFIX) === 0 ? ilpSource.current.slice(INPUT_LOGO_URL_PREFIX.length) : undefined
+			}
+		]
+		: inputLogos.entries.filter((e) => e.category === ilpCatName).map((e) => ({key: e.key, title: e.title, thumb: e.thumb}));
 	const textOption = page.kind === 'text' ? options.filter((o) => o.id === page.optionId)[0] : undefined;
+	const onInputUrl = page.kind === 'input-url';
+	const textActive = !!textOption || onInputUrl;
 	const items = tab ? (reordering ? tab.shown : tab.items) : [];
 	const cols = LAYOUT.gridColumns;
 	const keysOf = (list: TileModel[]) => list.map((t) => t.key);
@@ -154,6 +200,7 @@ export function Settings ({tabs, wallpaper, options, active, onToggle, onReorder
 		commit(latest.current.concat({page: next, focus}));
 		if (next.kind === 'grid') { setGridIndex(0); setZone('content'); }
 		if (next.kind === 'wallpaper') { setWpIndex(0); setZone('chips'); }
+		if (next.kind === 'inputLogos') { setIlpSourceAt(0); setIlpCat(0); setIlpIndex(0); setZone('sources'); }
 	};
 	const pop = () => {
 		if (latest.current.length === 1) { onClose(); return; }
@@ -204,22 +251,25 @@ export function Settings ({tabs, wallpaper, options, active, onToggle, onReorder
 				chevron: !!(o.text || (o.choices && o.choices.length && !flips(o)))
 			}));
 			const descriptions = list.map((o) => o.description);
+			const actions: (() => void)[] = list.map((o) => () => activateOption(o));
 			// Choose wallpaper sits under Wallpaper type, since the type decides what it offers
 			const at = link ? list.findIndex((o) => o.id === 'wp-type') + 1 : -1;
 			if (at >= 0) {
 				rows.splice(at, 0, {key: CHOOSE_WALLPAPER, label: 'Choose wallpaper', chevron: true} as ListRow);
 				descriptions.splice(at, 0, wallpaper.summary || '');
+				actions.splice(at, 0, () => push({kind: 'wallpaper'}));
+			}
+			if (page.id === 'home' && inputLogos.sources.length > 0) {
+				rows.splice(0, 0, {key: INPUT_PICTURES, label: 'Input pictures', chevron: true} as ListRow);
+				descriptions.splice(0, 0, inputLogos.summary || '');
+				actions.splice(0, 0, () => push({kind: 'inputLogos'}));
 			}
 			return {
 				title: g.label,
 				glyph: g.glyph,
 				rows,
 				descriptions,
-				activate: (i) => {
-					if (i === at) { push({kind: 'wallpaper'}); return; }
-					const o = list[at >= 0 && i > at ? i - 1 : i];
-					if (o) activateOption(o);
-				}
+				activate: (i) => { const run = actions[i]; if (run) run(); }
 			};
 		}
 		if (page.kind === 'choice') {
@@ -246,6 +296,27 @@ export function Settings ({tabs, wallpaper, options, active, onToggle, onReorder
 		const timer = window.setTimeout(() => setWpShown(wpCat), TIMING.wallpaperGridMs);
 		return () => window.clearTimeout(timer);
 	}, [wpCat]);
+
+	const changeIlpSource = (i: number) => {
+		if (inputLogos.sources.length === 0) return;
+		setIlpSourceAt(clamp(i, 0, inputLogos.sources.length - 1));
+		setIlpIndex(0);
+	};
+	const changeIlpCat = (i: number) => {
+		setIlpCat(clamp(i, 0, ilpCategories.length - 1));
+		setIlpIndex(0);
+	};
+	const activateInputLogo = (entry: InputLogoEntry) => {
+		if (!ilpSource || !entry) return;
+		if (entry.kind === 'url') {
+			setTyped(ilpSource.current.indexOf(INPUT_LOGO_URL_PREFIX) === 0 ? ilpSource.current.slice(INPUT_LOGO_URL_PREFIX.length) : '');
+			push({kind: 'input-url', appId: ilpSource.key});
+		} else if (entry.kind === 'default') {
+			inputLogos.onPick(ilpSource.key, '');
+		} else {
+			inputLogos.onPick(ilpSource.key, entry.key);
+		}
+	};
 
 	/** Switch re-order mode, keeping focus on the same item where it exists in both lists. */
 	const setMode = (next: boolean) => {
@@ -283,8 +354,18 @@ export function Settings ({tabs, wallpaper, options, active, onToggle, onReorder
 
 	const onPress = () => {
 		if (!current()) return;
+		if (onInputUrl) {
+			if (inputLogos.onUrl((page as Extract<Page, {kind: 'input-url'}>).appId, field.current ? field.current.value : typed)) pop();
+			return;
+		}
 		if (textOption) { onText(textOption.id, field.current ? field.current.value : typed); pop(); return; }
 		if (list) { list.activate(latest.current[latest.current.length - 1].focus); return; }
+		if (onInputLogos) {
+			if (zone === 'sources') { setZone('folders'); return; }
+			if (zone === 'folders') { if (ilpEntries.length > 0) setZone('content'); return; }
+			if (ilpEntries[ilpIndex]) activateInputLogo(ilpEntries[ilpIndex]);
+			return;
+		}
 		if (zone === 'button') { setMode(!reordering); return; }
 		if (zone === 'chips') { enterWallpaperGrid(); return; }
 		if (onWallpaper) { if (wpList[wpIndex]) wallpaper.onPick(wpList[wpIndex].key); return; }
@@ -310,12 +391,35 @@ export function Settings ({tabs, wallpaper, options, active, onToggle, onReorder
 
 		if (!current()) return true;
 
-		if (textOption) return false;              // the arrows move the caret in the text field
+		if (textActive) return false;              // the arrows move the caret in the text field
 
 		if (list) {
 			const at = latest.current[latest.current.length - 1].focus;
 			if (key === 'up') setFocus(clamp(at - 1, 0, list.rows.length - 1));
 			else if (key === 'down') setFocus(clamp(at + 1, 0, list.rows.length - 1));
+			return true;
+		}
+
+		if (onInputLogos) {
+			if (zone === 'sources') {
+				if (key === 'left') changeIlpSource(ilpSourceAt - 1);
+				else if (key === 'right') changeIlpSource(ilpSourceAt + 1);
+				else if (key === 'down') setZone('folders');
+				return true;
+			}
+			if (zone === 'folders') {
+				if (key === 'left') changeIlpCat(ilpCat - 1);
+				else if (key === 'right') changeIlpCat(ilpCat + 1);
+				else if (key === 'up') setZone('sources');
+				else if (key === 'down' && ilpEntries.length > 0) setZone('content');
+				return true;
+			}
+			const last = ilpEntries.length - 1;
+			if (last < 0) return true;
+			if (key === 'left') setIlpIndex((i) => clamp(i - 1, 0, last));
+			else if (key === 'right') setIlpIndex((i) => clamp(i + 1, 0, last));
+			else if (key === 'up') { if (ilpIndex < INPUT_LOGO_COLUMNS) setZone('folders'); else setIlpIndex((i) => i - INPUT_LOGO_COLUMNS); }
+			else if (key === 'down') setIlpIndex((i) => (i + INPUT_LOGO_COLUMNS <= last ? i + INPUT_LOGO_COLUMNS : i));
 			return true;
 		}
 
@@ -362,18 +466,24 @@ export function Settings ({tabs, wallpaper, options, active, onToggle, onReorder
 	const depth = stack.length;
 
 	// a text page: the field takes focus, which brings up the TV's keyboard (verify)
-	useEffect(() => { if (textOption && field.current) field.current.focus(); }, [page]);
+	useEffect(() => { if (textActive && field.current) field.current.focus(); }, [page]);
 
-	if (textOption && textOption.text) {
+	if (textActive) {
+		const urlSource = onInputUrl ? inputLogos.sources.filter((s) => s.key === (page as Extract<Page, {kind: 'input-url'}>).appId)[0] : undefined;
+		const titleText = onInputUrl ? 'Input picture URL' : tr(textOption!.label);
+		const description = onInputUrl
+			? `Paste a direct image address for ${urlSource ? urlSource.label : 'this input'} (https:// or http://). The picture loads from the internet and fills the tile.`
+			: textOption!.description;
+		const placeholder = onInputUrl ? 'https://example.com/picture.jpg' : (textOption!.text ? textOption!.text.placeholder : '');
 		return (
 			<div class="screen screen--settings">
 				<ScreenBackdrop />
 				<div class="settings settings--list" key={depth}>
 					<div class="slist">
-						<h1 class="slist__title">{tr(textOption.label)}</h1>
+						<h1 class="slist__title">{titleText}</h1>
 						<div class="slist__side">
-							<div class="slist__icon"><Glyph name={groupGlyph(textOption.group)} /></div>
-							<p class="slist__description">{textOption.description}</p>
+							<div class="slist__icon"><Glyph name={onInputUrl ? 'picture' : groupGlyph(textOption!.group)} /></div>
+							<p class="slist__description">{description}</p>
 						</div>
 						<div class="slist__view">
 							<input
@@ -381,7 +491,7 @@ export function Settings ({tabs, wallpaper, options, active, onToggle, onReorder
 								class="slist__input"
 								type="text"
 								value={typed}
-								placeholder={textOption.text.placeholder}
+								placeholder={placeholder}
 								autocomplete="off"
 								autocapitalize="off"
 								spellcheck={false}
@@ -415,8 +525,10 @@ export function Settings ({tabs, wallpaper, options, active, onToggle, onReorder
 		);
 	}
 
-	const title = tab ? tab.label : 'Wallpaper';
-	const hint = onWallpaper ? HINT.wallpaper : held ? HINT.holding : reordering ? HINT.reorder : HINT.select;
+	const title = tab ? tab.label : onInputLogos ? 'Input pictures' : 'Wallpaper';
+	const hint = onInputLogos
+		? zone === 'sources' ? HINT.inputSources : zone === 'folders' ? HINT.inputFolders : HINT.inputGrid
+		: onWallpaper ? HINT.wallpaper : held ? HINT.holding : reordering ? HINT.reorder : HINT.select;
 	const buttonClass = ['settings__button', reordering && 'settings__button--active', zone === 'button' && 'settings__button--focused'].filter(Boolean).join(' ');
 
 	return (
@@ -460,6 +572,23 @@ export function Settings ({tabs, wallpaper, options, active, onToggle, onReorder
 						onSelect={(i) => { setZone('content'); setWpIndex(i); }}
 						onActivate={(i) => { setZone('content'); if (wpList[i]) wallpaper.onPick(wpList[i].key); }}
 						note={wpName === 'Video' ? tr('Pick one or more places and the video wallpaper plays them in random order. All places plays everything: aerial videos and free stock videos of European countries. Videos stream from the internet (up to about 3 GB an hour) and take a few seconds to start. Settings > Wallpaper > Video wallpaper hours limits when they play.') : undefined}
+					/>
+				)}
+				{onInputLogos && (
+					<InputLogoPicker
+						sources={inputLogos.sources}
+						sourceIndex={ilpSourceIndex}
+						categories={ilpCategories}
+						categoryIndex={ilpCatIndex}
+						entries={ilpEntries}
+						selected={ilpIndex}
+						sourceFocused={zone === 'sources'}
+						categoryFocused={zone === 'folders'}
+						gridFocused={zone === 'content'}
+						onSource={(i) => { setZone('sources'); changeIlpSource(i); }}
+						onCategory={(i) => { setZone('folders'); changeIlpCat(i); }}
+						onSelect={(i) => { setZone('content'); setIlpIndex(i); }}
+						onActivate={(i) => { setZone('content'); if (ilpEntries[i]) activateInputLogo(ilpEntries[i]); }}
 					/>
 				)}
 				{reordering && items.length === 0 && <p class="settings__hint">{tr('Nothing on the home screen yet.')}</p>}

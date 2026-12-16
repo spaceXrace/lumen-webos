@@ -1,4 +1,5 @@
 use serde_json::Value;
+use std::collections::HashMap;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum ClockFormat {
@@ -11,6 +12,7 @@ pub enum ClockFormat {
 pub struct Settings {
     pub app_ids: Vec<String>,
     pub source_ids: Vec<String>,
+    pub input_logos: HashMap<String, String>,
     pub first_row: usize,
     pub clock_format: ClockFormat,
     pub show_am_pm: bool,
@@ -66,11 +68,25 @@ fn strings(value: &Value) -> Option<Vec<String>> {
     Some(value.as_array()?.iter().filter_map(|item| item.as_str().map(String::from)).collect())
 }
 
+fn input_logos(value: &Value) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    let Some(map) = value.as_object() else { return out };
+    for (key, value) in map {
+        let (Some(logo), true) = (value.as_str(), !key.is_empty() && key.len() <= 160) else { continue };
+        let plain_id = !logo.is_empty() && logo.len() <= 64 && logo.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+        if plain_id || crate::input_logos::valid_value(logo, &crate::input_logos::Catalog::default()) {
+            out.insert(key.clone(), logo.to_string());
+        }
+    }
+    out
+}
+
 impl Settings {
     pub fn defaults() -> Settings {
         Settings {
             app_ids: Vec::new(),
             source_ids: Vec::new(),
+            input_logos: HashMap::new(),
             first_row: 6,
             clock_format: ClockFormat::FollowTv,
             show_am_pm: true,
@@ -120,6 +136,7 @@ impl Settings {
         Some(Settings {
             app_ids: strings(&saved["appIds"]).unwrap_or(defaults.app_ids),
             source_ids: strings(&saved["sourceIds"]).unwrap_or(defaults.source_ids),
+            input_logos: input_logos(&saved["inputLogos"]),
             first_row: match saved["firstRow"].as_u64() {
                 Some(5) => 5,
                 Some(7) => 7,
@@ -219,6 +236,14 @@ mod tests {
         assert_eq!(saved.clock_format, ClockFormat::TwentyFour);
         assert!(!saved.new_wallpaper_on_launch);
         assert_eq!(saved.wallpaper_picks, ["cloud:x"]);
+    }
+
+    #[test]
+    fn input_pictures_keep_logo_ids_and_http_urls_only() {
+        let saved = Settings::parse(r#"{"inputLogos":{"com.webos.app.hdmi1":"ps5","com.webos.app.hdmi2":"url:https://example.com/a.jpg","com.webos.app.hdmi3":"url:javascript:alert(1)","com.webos.app.hdmi4":"../x","":"ps5"}}"#).unwrap();
+        assert_eq!(saved.input_logos.len(), 2);
+        assert_eq!(saved.input_logos.get("com.webos.app.hdmi1").map(String::as_str), Some("ps5"));
+        assert_eq!(saved.input_logos.get("com.webos.app.hdmi2").map(String::as_str), Some("url:https://example.com/a.jpg"));
     }
 
     #[test]

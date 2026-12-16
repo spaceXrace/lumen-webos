@@ -2607,7 +2607,7 @@ mod tests {
     #[test]
     fn pointer_hits_dock_folder_and_hold_menu_items() {
         let mut home = Home::new();
-        home.tiles = ["a", "b", "c"].iter().map(|id| Tile { app: app(id), bg: [0.0; 3], focus: Anim::still(0.0) }).collect();
+        home.tiles = ["a", "b", "c"].iter().map(|id| Tile { app: app(id), bg: [0.0; 3], focus: Anim::still(0.0), motion: TileMotion::still(0.0) }).collect();
         home.bar_count = 3;
         home.dock = true;
         assert_eq!(home.hit(tile_centre(2), BAR_TILES_TOP + 70.0, 0), Some((Zone::Rows, 2)));
@@ -2615,7 +2615,7 @@ mod tests {
         home.dock = false;
 
         // Open folder
-        home.folder = Some(("Games".into(), vec![Tile { app: app("x"), bg: [0.0; 3], focus: Anim::still(0.0) }, Tile { app: app("y"), bg: [0.0; 3], focus: Anim::still(0.0) }]));
+        home.folder = Some(("Games".into(), vec![Tile { app: app("x"), bg: [0.0; 3], focus: Anim::still(0.0), motion: TileMotion::still(0.0) }, Tile { app: app("y"), bg: [0.0; 3], focus: Anim::still(0.0), motion: TileMotion::still(0.0) }]));
         home.zone = Zone::Folder;
         let left = DESIGN_W / 2.0 - FOLDER_PANEL_W / 2.0;
         let grid_top = FOLDER_PANEL_TOP + 30.0 + 38.0 + 22.0 + 6.0;

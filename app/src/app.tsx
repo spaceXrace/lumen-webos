@@ -1,6 +1,6 @@
 import {useCallback, useEffect, useMemo, useRef, useState} from 'preact/hooks';
 import {Home, type HomeRow} from './screens/Home';
-import {Settings, type SettingsTab, type WallpaperTab} from './screens/Settings';
+import {Settings, type InputLogosTab, type SettingsTab, type WallpaperTab} from './screens/Settings';
 import {Guide} from './screens/Guide';
 import type {WallpaperEntry} from './components/WallpaperPicker';
 import type {OptionItem} from './components/SettingsList';
@@ -19,6 +19,8 @@ import {onRelaunch, startParams, type LaunchParams} from './lib/launchParams';
 import {appTile, inputTile, pickInOrder} from './lib/tiles';
 import {TIMING} from './config/constants';
 import {LOCAL_WALLPAPERS, WALLPAPERS, WALLPAPER_CATEGORIES, cloudUrl} from './config/wallpapers';
+import {INPUT_LOGOS, INPUT_LOGO_GROUPS} from './config/inputLogos';
+import {INPUT_LOGO_DIR, INPUT_LOGO_URL_PREFIX, validInputImageUrl} from './lib/inputLogos';
 import {setLiquidDock} from './lib/liquidGlass';
 import {resized, setPicks, setWallpaper, shownWallpaper} from './lib/wallpaper';
 import {restoreLeftoverBacklight, setBacklightSchedule} from './lib/tvcontrols';
@@ -298,7 +300,8 @@ export function App () {
 			// {"view":"controls"} is the remote's gear button, bound by watch.sh while Lumen is in front: it opens Control Center on home, or closes it
 			if (p.view === 'controls') { saverFrom.current = ''; setScreen('home'); setControls((c) => !c); }
 			// a plain relaunch is the remote's Home button: back to the home screen from Settings, the Guide, the screensaver or Control Center
-			if (!p.view) { saverFrom.current = ''; setScreen('home'); setControls(false); }
+			// (dev builds keep a ?settings=... deep link open for inspecting a Settings page)
+			if (!p.view) { saverFrom.current = ''; if (!(import.meta.env.DEV && /[?&]settings=/.test(location.search))) setScreen('home'); setControls(false); }
 		};
 		apply(startParams());
 		return onRelaunch(apply);
@@ -573,7 +576,7 @@ export function App () {
 		if (!inSettings) return [];
 		const list: SettingsTab[] = [
 			{id: ROW.apps, label: 'Apps', glyph: 'grid', noun: 'apps', items: allApps.map(appTile), shown: shownApps.map(appTile)},
-			{id: ROW.sources, label: 'Sources', glyph: 'inputs', noun: 'sources', items: inputs.map(inputTile), shown: shownInputs.map(inputTile)}
+			{id: ROW.sources, label: 'Sources', glyph: 'inputs', noun: 'sources', items: inputs.map((s) => inputTile(s, config.inputLogos)), shown: shownInputs.map((s) => inputTile(s, config.inputLogos))}
 		];
 		// the Live TV row's channels: every channel, the row's ticked, in the row's order
 		if (config.liveTvRow && live.channels.length) {
@@ -584,7 +587,7 @@ export function App () {
 			list.push({id: ROW.channels, label: 'Channels', glyph: 'guide', noun: 'channels', items: live.channels.map(tile), shown: rowChannels(live.channels, config.liveChannels).map(tile)});
 		}
 		return list;
-	}, [inSettings, allApps, inputs, shownApps, shownInputs, config.language, config.liveTvRow, config.liveChannels, live.channels, live.logos]);
+	}, [inSettings, allApps, inputs, shownApps, shownInputs, config.language, config.liveTvRow, config.liveChannels, config.inputLogos, live.channels, live.logos]);
 
 	/** options that pick from a list: the labels shown in the pop-up list, the stored values, and which one is set now */
 	type Choice = {labels: string[]; values: (string | number)[]; now: string | number};
@@ -1080,6 +1083,42 @@ export function App () {
 		};
 	}, [config, immich, inSettings]);
 
+	/** Settings > Home Screen > Input pictures: the generated logo tiles grouped in folders, TV icon and Image URL. */
+	const inputLogos: InputLogosTab = useMemo(() => {
+		const changed = inputs.filter((i) => !!config.inputLogos[i.appId]).length;
+		const setLogo = (inputKey: string, value: string) => {
+			const c = configRef.current;
+			const next = {...c.inputLogos};
+			if (value) next[inputKey] = value; else delete next[inputKey];
+			updateConfig({...c, inputLogos: next});
+		};
+		const setUrl = (inputKey: string, raw: string) => {
+			const url = raw.trim();
+			if (!validInputImageUrl(url)) {
+				showToast('Enter a full image URL starting with https:// or http://', 'error');
+				return false;
+			}
+			// keep the address within a sensible localStorage size, but leave data:image URLs room
+			if (url.length > 200000) {
+				showToast('That image URL is too long', 'error');
+				return false;
+			}
+			setLogo(inputKey, INPUT_LOGO_URL_PREFIX + url);
+			showToast('Input picture saved');
+			return true;
+		};
+		return {
+			sources: inputs.map((i) => ({key: i.appId, label: i.label, iconUrl: 'icons/inputs/' + i.icon, current: config.inputLogos[i.appId] || ''})),
+			categories: INPUT_LOGO_GROUPS,
+			entries: INPUT_LOGOS.map((l) => ({key: l.id, title: l.title, category: l.group, thumb: INPUT_LOGO_DIR + l.file})),
+			onPick: setLogo,
+			onUrl: setUrl,
+			summary: changed > 0
+				? `${changed} of ${inputs.length} input${inputs.length === 1 ? '' : 's'} ${changed === 1 ? 'has' : 'have'} a picture of their own. Choose an input, a folder and a picture; add your own image URL under Custom.`
+				: 'Choose a picture for each HDMI input, grouped in folders for consoles, streaming boxes, computers, audio and more. Add your own image URL under Custom. Brand artwork: Simple Icons (CC0) and Font Awesome Free (CC BY 4.0), trademarks of their owners.'
+		};
+	}, [inputs, config.inputLogos, showToast]);
+
 	// ----- actions -----
 	const open = (id: string, label: string) => {
 		launchApp(id).catch(() => showToast(`Couldn't open ${label}`, 'error'));
@@ -1274,10 +1313,10 @@ export function App () {
 	return (
 		<>
 			{/* Home stays mounted under Settings so it keeps its focus position. */}
-			<Home rows={rows} tiles={TILES_FOR[firstRow] || TILES_FOR[6]} perRow={firstRow} topItems={TOP_ITEMS} inputs={shownInputs.map(inputTile)} active={screen === 'home' && !controls} onActivate={onActivate} showPeriod={config.showAmPm} onEdit={onEdit} folders={folderMap} weather={weather} weatherLine={config.showWeather && !(config.homeForecast && config.homeForecastSize === 'large')} forecast={config.homeForecast ? config.homeForecastSize as 'small' | 'large' : undefined} dockHide={config.dockHide} dockDim={config.dockDim} captions={config.wallpaperCaptions} focusRow={focusRow} />
+			<Home rows={rows} tiles={TILES_FOR[firstRow] || TILES_FOR[6]} perRow={firstRow} topItems={TOP_ITEMS} inputs={shownInputs.map((s) => inputTile(s, config.inputLogos))} active={screen === 'home' && !controls} onActivate={onActivate} showPeriod={config.showAmPm} onEdit={onEdit} folders={folderMap} weather={weather} weatherLine={config.showWeather && !(config.homeForecast && config.homeForecastSize === 'large')} forecast={config.homeForecast ? config.homeForecastSize as 'small' | 'large' : undefined} dockHide={config.dockHide} dockDim={config.dockDim} captions={config.wallpaperCaptions} focusRow={focusRow} />
 			{screen === 'ambient' && <Ambient show={config.saverShow} source={config.ambient} pictures={config.wallpaperPicks} seconds={config.ambientSeconds} backlight={AMBIENT_BACKLIGHT[config.ambientBrightness]} weather={weather} weatherLine={config.showWeather && !(config.saverForecast && config.saverForecastSize === 'large')} forecast={config.saverForecast ? config.saverForecastSize as 'small' | 'large' : undefined} showPeriod={config.showAmPm} opening={ambientOpening.current} onExit={leaveAmbient} />}
 			{screen === 'guide' && <Guide key={guideOpens} channels={live.channels} listings={live.listings} logos={live.logos} now={live.now} schedule={live.schedule} pending={live.pending} full={config.guideFull} preview={__LUMEN_DEV__ && config.guidePreview} sound={config.guideSound} onMode={(full) => { if (configRef.current.guideFull !== full) updateConfig({...configRef.current, guideFull: full}); }} active={!controls} onOpen={watchChannel} onClose={() => setScreen('home')} />}
-			{screen === 'settings' && <Settings tabs={tabs} wallpaper={wallpaper} options={options} active onToggle={onToggle} onReorder={onReorder} onOption={onOption} onChoose={onChoose} onText={onText} onClose={() => setScreen('home')} />}
+			{screen === 'settings' && <Settings tabs={tabs} wallpaper={wallpaper} inputLogos={inputLogos} options={options} active onToggle={onToggle} onReorder={onReorder} onOption={onOption} onChoose={onChoose} onText={onText} onClose={() => setScreen('home')} />}
 			{controls && <ControlCenter
 				darkMode={config.darkMode}
 				clockFormat={config.clockFormat}

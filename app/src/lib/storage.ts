@@ -4,6 +4,7 @@
 import {STORAGE_KEY} from '../config/constants';
 import {DEFAULT_APP_IDS} from '../config/catalog';
 import {WALLPAPERS} from '../config/wallpapers';
+import {cleanInputLogos} from './inputLogos';
 
 /** Settings > Screensaver > Start on the home screen after: the choices, in seconds (0 = never). */
 export const IDLE_SECONDS = [0, 30, 60, 120, 300];
@@ -13,6 +14,8 @@ export interface UserConfig {
 	appIds: string[];
 	/** ordered input appIds (com.webos.app.hdmiN) for the Sources row; null → all inputs */
 	sourceIds: string[] | null;
+	/** input appId → chosen picture: a logo id from config/inputLogos.ts, or url:<image address>; missing keeps LG's icon */
+	inputLogos: Record<string, string>;
 	/** read the live app list through the Homebrew Channel (root). Off by default. */
 	useHomebrew: boolean;
 	/** play a video behind the home screen (aerials and stock clips, streamed from the internet). Off by default. */
@@ -137,6 +140,7 @@ export interface UserConfig {
 export const DEFAULT_CONFIG: UserConfig = {
 	appIds: DEFAULT_APP_IDS.slice(),
 	sourceIds: null,
+	inputLogos: {},
 	useHomebrew: true,
 	videoWallpaper: false,
 	wallpaper: 'pick',
@@ -224,6 +228,7 @@ export function parseConfig (raw: string): UserConfig {
 	return withWallpaper({
 		appIds: Array.isArray(parsed.appIds) ? parsed.appIds : DEFAULT_CONFIG.appIds,
 		sourceIds: Array.isArray(parsed.sourceIds) ? parsed.sourceIds : null,
+		inputLogos: cleanInputLogos(parsed.inputLogos),
 		useHomebrew: true,                  // the switch is gone: Lumen is installed through the Homebrew Channel
 		videoWallpaper: parsed.videoWallpaper === true,
 		wallpaper: typeof parsed.wallpaper === 'string' ? parsed.wallpaper : DEFAULT_CONFIG.wallpaper,
