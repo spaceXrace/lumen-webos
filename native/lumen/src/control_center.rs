@@ -2,6 +2,7 @@ use crate::anim::Spring;
 use crate::draw::{decoded, Draw, Glass, Shape, Style};
 use crate::gfx::{Tex, DESIGN_H, DESIGN_W};
 use crate::home::{pill_left, Key};
+use crate::input_logos::{self, Catalog};
 use crate::inputs::{self, Input};
 use crate::liquid::Bead;
 use crate::look::Look;
@@ -10,6 +11,7 @@ use crate::settings::Settings;
 use crate::text::Shadow;
 use crate::tvcontrols::{self, Controls, DEFAULT_SOUND_OUTPUTS};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -341,6 +343,7 @@ fn layout_items(items: &[MenuItem]) -> (Vec<ItemPlacement>, f32) {
 enum Mark {
     Glyph(&'static str, i32),
     Picture(Tex),
+    Art(Tex),
 }
 
 struct Row<'a> {
@@ -420,6 +423,8 @@ pub struct ControlCenter {
     look: Look,
     bottom_down: Option<u32>,
     inputs: Arc<Mutex<Option<Vec<Input>>>>,
+    input_logos: HashMap<String, String>,
+    input_catalog: Option<Catalog>,
     input_index: usize,
     input_beads: Vec<Bead>,
     drawn_at_rest: bool,
@@ -491,11 +496,18 @@ impl ControlCenter {
             look: look.clone(),
             bottom_down: None,
             inputs: Arc::new(Mutex::new(shown)),
+            input_logos: HashMap::new(),
+            input_catalog: None,
             input_index: 0,
             input_beads: Vec::new(),
             drawn_at_rest: false,
             closing: false,
         }
+    }
+
+    pub fn with_input_logos(mut self, logos: HashMap<String, String>) -> ControlCenter {
+        self.input_logos = logos;
+        self
     }
 
     pub fn quick(sound: SoundConfig, look: &Look, now: u32) -> ControlCenter {
@@ -1494,6 +1506,10 @@ impl ControlCenter {
                 let s = 50.0 * k;
                 d.inked_picture(picture, mx - s / 2.0, cy - s / 2.0, s, s, [1.0, 1.0, 1.0, GLYPH_ALPHA * alpha]);
             }
+            Mark::Art(picture) => {
+                let (w, h) = (56.0 * k, 33.6 * k);
+                d.picture(picture, mx - w / 2.0, cy - h / 2.0, w, h, alpha * 0.98);
+            }
         }
         let tx = cx + (left + row.mark_box + 14.0) * k;
         let max_text_w = (row.width - 20.0 - row.mark_box - 14.0 - 16.0).max(40.0);
@@ -1787,8 +1803,34 @@ impl ControlCenter {
         picture
     }
 
+    fn input_art(d: &mut Draw, value: &str, catalog: &Catalog) -> Option<Tex> {
+        let path = input_logos::art_path(&d.app_dir, value, catalog)?;
+        if value.starts_with(input_logos::URL_PREFIX) {
+            input_logos::ensure(value, |loaded| {
+                if let Err(why) = loaded {
+                    crate::toast(format!("Could not load the input picture: {why}"), true);
+                }
+            });
+            if !std::path::Path::new(&path).exists() {
+                return None;
+            }
+        }
+        let key = input_logos::art_key(value);
+        if let Some(picture) = d.pictures.find(&key) {
+            return Some(picture);
+        }
+        let image = input_logos::decoded_art(&path, 22.0)?;
+        let picture = d.gfx.upload_rgba(&image.rgba, image.w, image.h);
+        d.keep(&key, picture);
+        Some(picture)
+    }
+
     fn draw_inputs(&mut self, d: &mut Draw, now: u32) {
         let Some(shown) = self.inputs.lock().ok().and_then(|l| l.clone()) else { return };
+        if self.input_catalog.is_none() {
+            self.input_catalog = Some(input_logos::load_catalog(&d.app_dir));
+        }
+        let catalog = self.input_catalog.clone().unwrap_or_default();
         let place = self.place(now);
         let (seen, ink) = (self.shown.at(now).clamp(0.0, 1.0), self.ink.at(now).clamp(0.0, 1.0));
         let (left, top) = (DESIGN_W - self.corner.0 - INPUTS_W, self.corner.1);
@@ -1818,8 +1860,12 @@ impl ControlCenter {
             } else {
                 (0.0, 0.0)
             };
-            let icon = Self::input_icon(d, &input.icon);
-            let row = Row { width: INPUTS_W, mark: Mark::Picture(icon), mark_box: 40.0, name: &input.label, sub: None, ink: GLYPH_INK };
+            let art = self.input_logos.get(&input.app_id).and_then(|value| Self::input_art(d, value, &catalog));
+            let mark = match art {
+                Some(picture) => Mark::Art(picture),
+                None => Mark::Picture(Self::input_icon(d, &input.icon)),
+            };
+            let row = Row { width: INPUTS_W, mark, mark_box: 40.0, name: &input.label, sub: None, ink: GLYPH_INK };
             Self::row_inside(d, &row, cx + px, cy + py, k, seen * ink);
         }
     }

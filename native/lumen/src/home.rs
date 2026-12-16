@@ -153,6 +153,8 @@ pub struct Shown {
     pub glyph: Option<&'static str>,
     pub color: Option<[f32; 3]>,
     pub inside: Option<Vec<Shown>>,
+    /// a full-bleed picture (a chosen HDMI input logo) rather than a square icon on a colour
+    pub wide: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -1544,7 +1546,7 @@ impl Home {
         p.set3(c"u_bg", tile.bg);
         p.set3(c"u_shadow", shadow);
         p.set1(c"u_focus", focus);
-        p.set1(c"u_wide", if tile.app.inside.is_some() || tile.app.id.starts_with(CHANNEL_PREFIX) { 1.0 } else { 0.0 });
+        p.set1(c"u_wide", if tile.app.wide || tile.app.inside.is_some() || tile.app.id.starts_with(CHANNEL_PREFIX) { 1.0 } else { 0.0 });
         p.set3(c"u_cursor", if focus > 0.001 { d.cursor_uniform() } else { [0.0, 0.0, 0.0] });
     }
 
@@ -2254,7 +2256,7 @@ impl Home {
                     d.let_go(|key| key == icon_key(&id) || key == tile_key(&id) || key.starts_with(&format!("{}:", tile_key(&id))));
                     let color = (id != GUIDE_TILE).then(|| crate::card::colour_of(&s.name));
                     let title = if id == GUIDE_TILE { "Guide".to_string() } else { s.name.clone() };
-                    Tile { bg: color.unwrap_or(TILE_WITHOUT_COLOUR), app: Shown { id, title, icon_file: s.logo.clone(), glyph: None, color, inside: None }, focus: Anim::still(0.0), motion: TileMotion::still(0.0) }
+                    Tile { bg: color.unwrap_or(TILE_WITHOUT_COLOUR), app: Shown { id, title, icon_file: s.logo.clone(), glyph: None, color, inside: None, wide: false }, focus: Anim::still(0.0), motion: TileMotion::still(0.0) }
                 }
             };
             self.live.push(LiveTile { shown: s, tile });
@@ -2462,7 +2464,7 @@ mod tests {
     use super::*;
 
     fn app(id: &str) -> Shown {
-        Shown { id: id.into(), title: id.into(), icon_file: None, glyph: None, color: None, inside: None }
+        Shown { id: id.into(), title: id.into(), icon_file: None, glyph: None, color: None, inside: None, wide: false }
     }
 
     #[test]
@@ -2607,7 +2609,7 @@ mod tests {
     #[test]
     fn pointer_hits_dock_folder_and_hold_menu_items() {
         let mut home = Home::new();
-        home.tiles = ["a", "b", "c"].iter().map(|id| Tile { app: app(id), bg: [0.0; 3], focus: Anim::still(0.0) }).collect();
+        home.tiles = ["a", "b", "c"].iter().map(|id| Tile { app: app(id), bg: [0.0; 3], focus: Anim::still(0.0), motion: TileMotion::still(0.0) }).collect();
         home.bar_count = 3;
         home.dock = true;
         assert_eq!(home.hit(tile_centre(2), BAR_TILES_TOP + 70.0, 0), Some((Zone::Rows, 2)));
@@ -2615,7 +2617,7 @@ mod tests {
         home.dock = false;
 
         // Open folder
-        home.folder = Some(("Games".into(), vec![Tile { app: app("x"), bg: [0.0; 3], focus: Anim::still(0.0) }, Tile { app: app("y"), bg: [0.0; 3], focus: Anim::still(0.0) }]));
+        home.folder = Some(("Games".into(), vec![Tile { app: app("x"), bg: [0.0; 3], focus: Anim::still(0.0), motion: TileMotion::still(0.0) }, Tile { app: app("y"), bg: [0.0; 3], focus: Anim::still(0.0), motion: TileMotion::still(0.0) }]));
         home.zone = Zone::Folder;
         let left = DESIGN_W / 2.0 - FOLDER_PANEL_W / 2.0;
         let grid_top = FOLDER_PANEL_TOP + 30.0 + 38.0 + 22.0 + 6.0;

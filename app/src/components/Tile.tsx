@@ -10,6 +10,8 @@ export interface TileModel {
 	imageUrl?: string;
 	/** LG's grey line-art input icons, drawn smaller and lightened */
 	glyphImageUrl?: string;
+	/** a 5:3 input picture (Settings > Home Screen > Input pictures), drawn full-bleed like an app icon */
+	artUrl?: string;
 	/** built-in vector icon */
 	glyph?: GlyphName;
 	/** monogram background when there is no artwork */
@@ -71,9 +73,11 @@ export function Tile ({model, focused, lifted, checked, dimmed, onHover, onActiv
 			<div class="tile__box" style={model.color && (!model.imageUrl || model.plain) ? {background: model.color} : undefined}>
 				{model.children
 					? <div class="tile__folder">{model.children.slice(0, 4).map((u, i) => <div key={i} class="tile__mini" style={u ? {backgroundImage: `url("${u}")`} : undefined} />)}</div>
-					: model.imageUrl
+					: model.artUrl
+						? <img class="tile__image" src={model.artUrl} alt="" decoding="async" />
+						: model.imageUrl
 					? <img class={model.plain ? 'tile__image tile__image--icon' : 'tile__image'} src={model.imageUrl} alt="" decoding="async" />
-					: model.glyphImageUrl
+						: model.glyphImageUrl
 						? <img class="tile__image tile__image--glyph" src={model.glyphImageUrl} alt="" decoding="async" />
 						: model.wordmark
 							? <div class="chan__name">{model.wordmark}</div>

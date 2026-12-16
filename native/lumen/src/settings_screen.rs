@@ -4,6 +4,7 @@ use crate::draw::{decoded, Decoded, Draw, Style};
 use crate::ffi::*;
 use crate::gfx::{Tex, DESIGN_H, DESIGN_W};
 use crate::home::Key;
+use crate::input_logos::{self, Catalog};
 use crate::livetv::DEFAULT_ROW_CHANNELS;
 use crate::settings_options::{self as opts, cities_in, group_named, City, Facts, Group, Kind, Opt, GROUPS};
 use crate::settings_tv::{self as tv, Shared};
@@ -71,6 +72,15 @@ const WP_THUMB_H: f32 = 203.0;
 const WP_COL_STEP: f32 = 360.0 + 66.67;
 const WP_ROW_STEP: f32 = 203.0 + 70.0;
 const WP_GRID_MS: u32 = 250;
+const ILP_COLUMNS: usize = 4;
+const ILP_THUMB_W: f32 = 360.0;
+const ILP_THUMB_H: f32 = 216.0;
+const ILP_COL_STEP: f32 = 360.0 + 66.67;
+const ILP_ROW_STEP: f32 = 216.0 + 70.0;
+const ILP_VIEW_H: f32 = 620.0;
+const ILP_BAR_GAP: f32 = 10.0;
+const ILP_GRID_GAP: f32 = 26.0;
+const ILP_PAD: f32 = 20.0;
 const KEY_W: f32 = 72.0;
 const KEY_H: f32 = 64.0;
 const KEY_GAP: f32 = 10.0;
@@ -80,6 +90,9 @@ const HINT_SELECT: &str = "OK adds or removes an item · Hold OK to re-order · 
 const HINT_REORDER: &str = "OK picks up an item · Hold OK or choose Done to finish";
 const HINT_HOLDING: &str = "Arrows move it · OK puts it down · Back cancels";
 const HINT_WALLPAPER: &str = "Left and right change category · OK picks or unpicks · Back returns";
+const HINT_ILP_SOURCES: &str = "Left and right pick an input · Down chooses a folder · Back returns";
+const HINT_ILP_FOLDERS: &str = "Left and right change folder · Up picks an input · Down chooses a picture";
+const HINT_ILP_GRID: &str = "OK sets the picture for this input · Up goes back to folders · Back returns";
 const WALLPAPER_CATEGORIES: [&str; 2] = ["Landscapes", "Art"];
 const IMMICH_SOURCES: [(&str, &str); 5] = [("immich:recent", "Recent"), ("immich:recent-people", "Recent, with people"), ("immich:memories", "On this day"), ("immich:favorites", "Favourites"), ("immich:all", "All photos")];
 const CHEVRON: &str = "M7.3 2.4L16.7 12 7.3 21.6";
@@ -140,6 +153,8 @@ enum Page {
     Group(Group),
     Grid(Tab),
     Wallpaper,
+    InputLogos,
+    InputUrl,
     Choice(&'static str),
     Text(&'static str),
     RemoteButtons,
@@ -156,6 +171,8 @@ enum Zone {
     Button,
     Content,
     Chips,
+    Sources,
+    Folders,
 }
 
 struct Held {
@@ -167,6 +184,7 @@ struct Held {
 enum Look {
     App(Icon, Option<[f32; 3]>, String),
     Input(String),
+    InputArt(String, String),
     Channel(String, Option<String>),
 }
 
@@ -175,6 +193,19 @@ struct Item {
     key: String,
     label: String,
     look: Look,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+enum LogoKind {
+    Default,
+    Url,
+    Logo { id: String, file: String },
+}
+
+#[derive(Clone)]
+struct LogoEntry {
+    title: String,
+    kind: LogoKind,
 }
 
 #[derive(Clone)]
@@ -232,6 +263,13 @@ pub struct SettingsScreen {
     wp_shown: usize,
     wp_changed_at: u32,
     wp_index: usize,
+    ilp_source: usize,
+    ilp_cat: usize,
+    ilp_index: usize,
+    ilp_url_target: Option<String>,
+    ilp_catalog: Catalog,
+    ilp_source_pill_x: Anim,
+    ilp_source_pill_w: Anim,
     typed: String,
     caps: bool,
     key_at: (usize, usize),
@@ -427,6 +465,13 @@ impl SettingsScreen {
             wp_shown: 0,
             wp_changed_at: now,
             wp_index: 0,
+            ilp_source: 0,
+            ilp_cat: 0,
+            ilp_index: 0,
+            ilp_url_target: None,
+            ilp_catalog: Catalog::default(),
+            ilp_source_pill_x: Anim::still(-1.0),
+            ilp_source_pill_w: Anim::still(0.0),
             typed: String::new(),
             caps: false,
             key_at: (1, 0),
@@ -462,6 +507,7 @@ impl SettingsScreen {
         }
         self.started = true;
         self.app_dir = d.app_dir.clone();
+        self.ilp_catalog = input_logos::load_catalog(&self.app_dir);
         self.cities = cities_in(&std::fs::read_to_string(format!("{}/assets/cities.tsv", d.app_dir)).unwrap_or_default());
         self.pictures = std::fs::read_to_string(format!("{}/assets/wallpapers.tsv", d.app_dir))
             .unwrap_or_default()
@@ -578,6 +624,90 @@ impl SettingsScreen {
         self.live.lock().ok().and_then(|l| l.inputs.clone()).unwrap_or_default()
     }
 
+    fn input_logo_value(&self, app_id: &str) -> String {
+        self.config["inputLogos"][app_id].as_str().unwrap_or("").to_string()
+    }
+
+    fn set_input_logo(&mut self, app_id: &str, value: Option<&str>) -> Outcome {
+        let mut map = self.config["inputLogos"].as_object().cloned().unwrap_or_default();
+        match value {
+            Some(v) if !v.is_empty() => {
+                map.insert(app_id.to_string(), json!(v));
+            }
+            _ => {
+                map.remove(app_id);
+            }
+        }
+        self.changed(vec![("inputLogos".into(), Value::Object(map))])
+    }
+
+    fn ilp_sources(&self) -> Vec<tv::Input> {
+        self.inputs()
+    }
+
+    fn ilp_groups(&self) -> Vec<String> {
+        let mut groups = self.ilp_catalog.groups.clone();
+        if !groups.iter().any(|g| g == input_logos::CUSTOM_GROUP) {
+            groups.push(input_logos::CUSTOM_GROUP.into());
+        }
+        groups
+    }
+
+    fn ilp_entries(&self) -> Vec<LogoEntry> {
+        let groups = self.ilp_groups();
+        let cat = groups.get(self.ilp_cat).cloned().unwrap_or_default();
+        if cat == input_logos::CUSTOM_GROUP {
+            let current = self.ilp_sources().get(self.ilp_source).map(|s| self.input_logo_value(&s.app_id)).unwrap_or_default();
+            let url_title = if current.starts_with(input_logos::URL_PREFIX) { "Change image URL" } else { "Add image URL" };
+            return vec![
+                LogoEntry { title: "TV's own icon".into(), kind: LogoKind::Default },
+                LogoEntry { title: url_title.into(), kind: LogoKind::Url },
+            ];
+        }
+        self.ilp_catalog
+            .logos
+            .iter()
+            .filter(|l| l.group == cat)
+            .map(|l| LogoEntry { title: l.title.clone(), kind: LogoKind::Logo { id: l.id.clone(), file: l.file.clone() } })
+            .collect()
+    }
+
+    fn ilp_entry_current(&self, entry: &LogoEntry) -> bool {
+        let sources = self.ilp_sources();
+        let Some(source) = sources.get(self.ilp_source) else { return false };
+        let current = self.input_logo_value(&source.app_id);
+        match &entry.kind {
+            LogoKind::Default => current.is_empty(),
+            LogoKind::Url => current.starts_with(input_logos::URL_PREFIX),
+            LogoKind::Logo { id, .. } => current == *id,
+        }
+    }
+
+    fn ilp_bar_tops(&self) -> (f32, f32, f32) {
+        let first = CONTENT_TOP;
+        let second = first + CHIPS_H + ILP_BAR_GAP;
+        let grid = second + CHIPS_H + ILP_GRID_GAP;
+        (first, second, grid)
+    }
+
+    fn ilp_activate(&mut self, now: u32) -> Outcome {
+        let Some(source) = self.ilp_sources().get(self.ilp_source).cloned() else { return Outcome::Stay };
+        let Some(entry) = self.ilp_entries().get(self.ilp_index).cloned() else { return Outcome::Stay };
+        match entry.kind {
+            LogoKind::Default => self.set_input_logo(&source.app_id, None),
+            LogoKind::Logo { id, .. } => self.set_input_logo(&source.app_id, Some(&id)),
+            LogoKind::Url => {
+                let current = self.input_logo_value(&source.app_id);
+                self.typed = current.strip_prefix(input_logos::URL_PREFIX).unwrap_or("").to_string();
+                self.key_at = (1, 0);
+                self.caps = false;
+                self.ilp_url_target = Some(source.app_id);
+                self.push(Page::InputUrl, 0, now);
+                Outcome::Stay
+            }
+        }
+    }
+
     fn remote_targets(&self) -> Vec<(String, String)> {
         let mut out = vec![(String::new(), "Default".into()), ("disable".into(), "Disable button".into())];
         for input in self.inputs() {
@@ -615,7 +745,11 @@ impl SettingsScreen {
     fn tab_items(&self, tab: Tab) -> (Vec<Item>, Vec<Item>) {
         let items: Vec<Item> = match tab {
             Tab::Apps => self.apps.iter().map(|a| Item { key: a.id.clone(), label: a.title.clone(), look: Look::App(a.icon.clone(), a.color, a.title.clone()) }).collect(),
-            Tab::Sources => self.inputs().into_iter().map(|i| Item { key: i.app_id, label: i.label, look: Look::Input(i.icon) }).collect(),
+            Tab::Sources => self.inputs().into_iter().map(|i| {
+                let value = self.input_logo_value(&i.app_id);
+                let look = if value.is_empty() { Look::Input(i.icon) } else { Look::InputArt(value, i.icon) };
+                Item { key: i.app_id, label: i.label, look }
+            }).collect(),
             Tab::Channels => self.channels.iter().map(|c| Item { key: c.id.clone(), label: format!("{} · {}", c.number, c.name), look: Look::Channel(c.name.clone(), c.logo.clone()) }).collect(),
         };
         let ids = match tab {
@@ -738,6 +872,20 @@ impl SettingsScreen {
                     descriptions.insert(at, summary);
                     acts.insert(at, Activate::Push(Page::Wallpaper, 0));
                 }
+                if group == Group::Home {
+                    let inputs = self.inputs();
+                    if !inputs.is_empty() {
+                        let changed = inputs.iter().filter(|i| !self.input_logo_value(&i.app_id).is_empty()).count();
+                        let summary = if changed > 0 {
+                            format!("{changed} of {} inputs have a picture of their own. Choose an input, a folder and a picture; add your own image URL under Custom.", inputs.len())
+                        } else {
+                            "Choose a picture for each HDMI input, grouped in folders for consoles, streaming boxes, computers, audio and more. Add your own image URL under Custom.".to_string()
+                        };
+                        rows.insert(0, Row { label: "Input pictures".into(), value: None, chevron: true, ticked: None });
+                        descriptions.insert(0, summary);
+                        acts.insert(0, Activate::Push(Page::InputLogos, 0));
+                    }
+                }
                 if group == Group::Tv {
                     let at = list.iter().position(|o| o.id == "inputhook-nomute").or_else(|| list.iter().position(|o| o.id == "unfuck-mute")).map_or(0, |i| i + 1);
                     rows.insert(at, Row { label: "App buttons".into(), value: Some(opts::remote_binds_summary(&self.config)), chevron: true, ticked: None });
@@ -796,6 +944,16 @@ impl SettingsScreen {
                 self.zone = Zone::Chips;
                 self.grid_scroll.set(0.0);
                 self.pill_x.set(-1.0);
+            }
+            Page::InputLogos => {
+                self.ilp_source = 0;
+                self.ilp_cat = 0;
+                self.ilp_index = 0;
+                self.ilp_url_target = None;
+                self.zone = Zone::Sources;
+                self.grid_scroll.set(0.0);
+                self.pill_x.set(-1.0);
+                self.ilp_source_pill_x.set(-1.0);
             }
             _ => {}
         }
@@ -867,6 +1025,13 @@ impl SettingsScreen {
             Page::Grid(_) if self.zone == Zone::Content => self.grid_index,
             Page::Wallpaper if self.zone == Zone::Content => self.wp_index,
             Page::Grid(_) | Page::Wallpaper => usize::MAX,
+            Page::InputLogos => match self.zone {
+                Zone::Sources => 20_000 + self.ilp_source,
+                Zone::Folders => 21_000 + self.ilp_cat,
+                Zone::Content => self.ilp_index,
+                _ => usize::MAX,
+            },
+            Page::InputUrl => self.key_at.0 * 100 + self.key_at.1,
             Page::Text(_) => self.key_at.0 * 100 + self.key_at.1,
             _ => self.focus(),
         }
@@ -1125,6 +1290,7 @@ impl SettingsScreen {
         let target = match self.page() {
             Page::Grid(tab) => grid_offset(self.grid_list(tab).0.len(), GRID_COLUMNS, self.grid_index, GRID_STEP, GRID_GAP, GRID_VIEW_H, GRID_END_ROOM),
             Page::Wallpaper => grid_offset(self.wp_list(self.wp_shown).len(), WP_COLUMNS, self.wp_index, WP_ROW_STEP, 0.0, WP_VIEW_H, 0.0),
+            Page::InputLogos => grid_offset(self.ilp_entries().len(), ILP_COLUMNS, self.ilp_index, ILP_ROW_STEP, 0.0, ILP_VIEW_H, 30.0),
             _ => return,
         };
         if at_once {
@@ -1137,7 +1303,7 @@ impl SettingsScreen {
     pub fn key(&mut self, d: &Draw, key: Key, now: u32) -> Outcome {
         self.start(d);
         let out = self.react(key, now);
-        if matches!(self.page(), Page::Grid(_) | Page::Wallpaper) {
+        if matches!(self.page(), Page::Grid(_) | Page::Wallpaper | Page::InputLogos) {
             self.settle_grid(now, false);
         }
         self.lift_to(self.focus_code(), now);
@@ -1229,6 +1395,28 @@ impl SettingsScreen {
                     x >= tx - 20.0 && x <= tx + WP_THUMB_W + 20.0 && y >= ty - 14.0 && y <= ty + WP_THUMB_H + 50.0
                 })
             }
+            Page::InputLogos => {
+                let (first, second, top) = self.ilp_bar_tops();
+                let sources: Vec<String> = self.ilp_sources().into_iter().map(|s| s.label).collect();
+                if y >= first && y <= first + CHIPS_H {
+                    return self.chip_boxes(d, &sources).iter().any(|&(cx, cw)| x >= cx && x <= cx + cw);
+                }
+                let groups = self.ilp_groups();
+                if y >= second && y <= second + CHIPS_H {
+                    return self.chip_boxes(d, &groups).iter().any(|&(cx, cw)| x >= cx && x <= cx + cw);
+                }
+                if y < top - ILP_PAD || y > top + ILP_VIEW_H {
+                    return false;
+                }
+                let count = self.ilp_entries().len();
+                let offset = self.grid_scroll.at(now);
+                (0..count).any(|i| {
+                    let tx = ROWS_EDGE + (i % ILP_COLUMNS) as f32 * ILP_COL_STEP;
+                    let ty = top + (i / ILP_COLUMNS) as f32 * ILP_ROW_STEP - offset;
+                    x >= tx - ILP_PAD && x <= tx + ILP_THUMB_W + ILP_PAD && y >= ty - 14.0 && y <= ty + ILP_THUMB_H + 50.0
+                })
+            }
+            Page::InputUrl => self.text_key_at(x, y).is_some(),
             Page::Text(_) => self.text_key_at(x, y).is_some(),
         }
     }
@@ -1394,7 +1582,38 @@ impl SettingsScreen {
                 }
                 scrolled
             }
-            Page::Text(_) => false,
+            Page::InputLogos => {
+                let count = self.ilp_entries().len();
+                let total = count.div_ceil(ILP_COLUMNS) as f32 * ILP_ROW_STEP;
+                let max_scroll = (total - ILP_VIEW_H).max(0.0);
+                if max_scroll <= 0.0 {
+                    return false;
+                }
+                let target = (self.grid_scroll.to_value() - delta_y as f32 * (ILP_ROW_STEP * 0.75)).clamp(0.0, max_scroll);
+                let scrolled = (target - self.grid_scroll.to_value()).abs() > 0.5;
+                if scrolled {
+                    self.grid_scroll.go(target, self.ms(180.0), &EASE_SCROLL, now);
+                }
+                if let Some((px, py)) = pointer {
+                    let (_, _, top) = self.ilp_bar_tops();
+                    if py >= top - ILP_PAD && py <= top + ILP_VIEW_H {
+                        if let Some(i) = (0..count).find(|&i| {
+                            let tx = ROWS_EDGE + (i % ILP_COLUMNS) as f32 * ILP_COL_STEP;
+                            let ty = top + (i / ILP_COLUMNS) as f32 * ILP_ROW_STEP - target;
+                            px >= tx - ILP_PAD && px <= tx + ILP_THUMB_W + ILP_PAD && py >= ty - 14.0 && py <= ty + ILP_THUMB_H + 50.0
+                        }) {
+                            let was = (self.zone, self.ilp_index);
+                            self.zone = Zone::Content;
+                            self.ilp_index = i;
+                            if was != (self.zone, self.ilp_index) {
+                                self.lift_to(self.focus_code(), now);
+                            }
+                        }
+                    }
+                }
+                scrolled
+            }
+            Page::InputUrl | Page::Text(_) => false,
         }
     }
 
@@ -1503,7 +1722,56 @@ impl SettingsScreen {
                     }
                 }
             }
-            Page::Text(_) => {
+            Page::InputLogos => {
+                let (first, second, top) = self.ilp_bar_tops();
+                let sources: Vec<String> = self.ilp_sources().into_iter().map(|s| s.label).collect();
+                if y >= first && y <= first + CHIPS_H {
+                    let chips = self.chip_boxes(d, &sources);
+                    if let Some(k) = chips.iter().position(|&(cx, cw)| x >= cx && x <= cx + cw) {
+                        let was = (self.zone, self.ilp_source);
+                        self.zone = Zone::Sources;
+                        if k != self.ilp_source {
+                            self.ilp_source = k;
+                            self.ilp_index = 0;
+                        }
+                        was != (self.zone, self.ilp_source)
+                    } else {
+                        false
+                    }
+                } else if y >= second && y <= second + CHIPS_H {
+                    let groups = self.ilp_groups();
+                    let chips = self.chip_boxes(d, &groups);
+                    if let Some(k) = chips.iter().position(|&(cx, cw)| x >= cx && x <= cx + cw) {
+                        let was = (self.zone, self.ilp_cat);
+                        self.zone = Zone::Folders;
+                        if k != self.ilp_cat {
+                            self.ilp_cat = k;
+                            self.ilp_index = 0;
+                        }
+                        was != (self.zone, self.ilp_cat)
+                    } else {
+                        false
+                    }
+                } else if y >= top - ILP_PAD && y <= top + ILP_VIEW_H {
+                    let count = self.ilp_entries().len();
+                    let offset = self.grid_scroll.at(now);
+                    if let Some(i) = (0..count).find(|&i| {
+                        let tx = ROWS_EDGE + (i % ILP_COLUMNS) as f32 * ILP_COL_STEP;
+                        let ty = top + (i / ILP_COLUMNS) as f32 * ILP_ROW_STEP - offset;
+                        x >= tx - ILP_PAD && x <= tx + ILP_THUMB_W + ILP_PAD && y >= ty - 14.0 && y <= ty + ILP_THUMB_H + 50.0
+                    }) {
+                        let was = (self.zone, self.ilp_index);
+                        self.zone = Zone::Content;
+                        self.ilp_index = i;
+                        was != (self.zone, self.ilp_index)
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+            }
+            Page::InputUrl | Page::Text(_) => {
                 if let Some(at) = self.text_key_at(x, y) {
                     if self.key_at != at {
                         self.key_at = at;
@@ -1537,8 +1805,10 @@ impl SettingsScreen {
         }
         match page {
             Page::Text(id) => self.text_key(id, key, now),
+            Page::InputUrl => self.input_url_key(key, now),
             Page::Grid(tab) => self.grid_key(tab, key, now),
             Page::Wallpaper => self.wallpaper_key(key, now),
+            Page::InputLogos => self.input_logos_key(key, now),
             _ => self.list_key(key, now),
         }
     }
@@ -1676,6 +1946,115 @@ impl SettingsScreen {
         Outcome::Stay
     }
 
+    fn input_logos_key(&mut self, key: Key, now: u32) -> Outcome {
+        match self.zone {
+            Zone::Sources => {
+                let count = self.ilp_sources().len();
+                if count == 0 {
+                    return Outcome::Stay;
+                }
+                match key {
+                    Key::Left if self.ilp_source > 0 => {
+                        self.ilp_source -= 1;
+                        self.ilp_index = 0;
+                    }
+                    Key::Right if self.ilp_source + 1 < count => {
+                        self.ilp_source += 1;
+                        self.ilp_index = 0;
+                    }
+                    Key::Down | Key::Ok => self.zone = Zone::Folders,
+                    _ => {}
+                }
+            }
+            Zone::Folders => {
+                let count = self.ilp_groups().len();
+                if count == 0 {
+                    return Outcome::Stay;
+                }
+                match key {
+                    Key::Left if self.ilp_cat > 0 => {
+                        self.ilp_cat -= 1;
+                        self.ilp_index = 0;
+                    }
+                    Key::Right if self.ilp_cat + 1 < count => {
+                        self.ilp_cat += 1;
+                        self.ilp_index = 0;
+                    }
+                    Key::Up => self.zone = Zone::Sources,
+                    Key::Down | Key::Ok => {
+                        if !self.ilp_entries().is_empty() {
+                            self.zone = Zone::Content;
+                            self.settle_grid(now, true);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            _ => {
+                let last = self.ilp_entries().len().saturating_sub(1);
+                if self.ilp_entries().is_empty() {
+                    return Outcome::Stay;
+                }
+                match key {
+                    Key::Ok => return self.ilp_activate(now),
+                    Key::Left if self.ilp_index > 0 => self.ilp_index -= 1,
+                    Key::Right if self.ilp_index < last => self.ilp_index += 1,
+                    Key::Up if self.ilp_index < ILP_COLUMNS => self.zone = Zone::Folders,
+                    Key::Up => self.ilp_index -= ILP_COLUMNS,
+                    Key::Down if self.ilp_index + ILP_COLUMNS <= last => self.ilp_index += ILP_COLUMNS,
+                    _ => {}
+                }
+            }
+        }
+        Outcome::Stay
+    }
+
+    fn input_url_key(&mut self, key: Key, now: u32) -> Outcome {
+        let (row, col) = self.key_at;
+        let width = |row: usize| if row < KEY_ROWS.len() { KEY_ROWS[row].len() } else { KEY_ACTIONS.len() };
+        let across = |col: usize, from: usize, to: usize| ((col as f32 + 0.5) * width(to) as f32 / width(from) as f32) as usize;
+        match key {
+            Key::Left if col > 0 => self.key_at.1 -= 1,
+            Key::Right if col + 1 < width(row) => self.key_at.1 += 1,
+            Key::Up if row > 0 => self.key_at = (row - 1, across(col, row, row - 1).min(width(row - 1) - 1)),
+            Key::Down if row < KEY_ROWS.len() => self.key_at = (row + 1, across(col, row, row + 1).min(width(row + 1) - 1)),
+            Key::Digit(n) => self.typed.push_str(&n.to_string()),
+            Key::Ok if row < KEY_ROWS.len() => {
+                let typed = self.key_label(row, col);
+                self.typed.push_str(&typed);
+            }
+            Key::Ok => match col {
+                0 => self.caps = !self.caps,
+                1 => {
+                    self.typed.pop();
+                }
+                2 => self.typed.clear(),
+                _ => {
+                    let raw = self.typed.trim().to_string();
+                    if !input_logos::valid_image_url(&raw) {
+                        return Outcome::Toast("Enter a full image URL starting with https:// or http://".into(), true);
+                    }
+                    let Some(app_id) = self.ilp_url_target.clone() else {
+                        self.pop(now);
+                        return Outcome::Stay;
+                    };
+                    let value = format!("{}{raw}", input_logos::URL_PREFIX);
+                    let out = self.set_input_logo(&app_id, Some(&value));
+                    let owned = value.clone();
+                    input_logos::ensure(&owned, |loaded| {
+                        if let Err(why) = loaded {
+                            crate::toast(format!("Could not load the input picture: {why}"), true);
+                        }
+                    });
+                    self.pop(now);
+                    return out;
+                }
+            },
+            _ => {}
+        }
+        Outcome::Stay
+    }
+
     fn key_label(&self, row: usize, col: usize) -> String {
         if row < KEY_ROWS.len() {
             let c = KEY_ROWS[row].chars().nth(col).unwrap_or(' ');
@@ -1743,7 +2122,7 @@ impl SettingsScreen {
     }
 
     pub fn moving(&self, now: u32) -> bool {
-        let anims = [&self.enter, &self.scroll, &self.grid_scroll, &self.pill_x, &self.pill_w, &self.pill_alpha, &self.button_lift];
+        let anims = [&self.enter, &self.scroll, &self.grid_scroll, &self.pill_x, &self.pill_w, &self.pill_alpha, &self.ilp_source_pill_x, &self.ilp_source_pill_w, &self.button_lift];
         anims.iter().any(|a| a.busy(now)) || self.lifts.iter().any(|l| l.anim.busy(now)) || (self.page() == Page::Wallpaper && self.wp_shown != self.wp_cat)
     }
 
@@ -1755,6 +2134,8 @@ impl SettingsScreen {
             Page::Grid(Tab::Sources) => "sources".into(),
             Page::Grid(Tab::Channels) => "channels".into(),
             Page::Wallpaper => "choose wallpaper".into(),
+            Page::InputLogos => "input pictures".into(),
+            Page::InputUrl => "input picture url".into(),
             Page::Choice(id) | Page::Text(id) => id.to_string(),
             Page::RemoteButtons => "app buttons".into(),
             Page::RemoteTarget(code) => format!("remote-{code}"),
@@ -1773,7 +2154,19 @@ impl SettingsScreen {
                 let label = self.wp_list(self.wp_cat).get(self.wp_index).map(|e| e.title.clone()).unwrap_or_default();
                 json!([{"part": "wp__item--focused", "label": label, "index": self.wp_index}])
             }
-            Page::Text(_) => json!([{"part": "key--focused", "label": self.key_label(self.key_at.0, self.key_at.1), "row": self.key_at.0, "index": self.key_at.1, "typed": self.typed.len()}]),
+            Page::InputLogos if self.zone == Zone::Sources => {
+                let label = self.ilp_sources().get(self.ilp_source).map(|s| s.label.clone()).unwrap_or_default();
+                json!([{"part": "ilp__chip--focused", "label": label, "index": self.ilp_source, "bar": "sources"}])
+            }
+            Page::InputLogos if self.zone == Zone::Folders => {
+                let label = self.ilp_groups().get(self.ilp_cat).cloned().unwrap_or_default();
+                json!([{"part": "ilp__chip--focused", "label": label, "index": self.ilp_cat, "bar": "folders"}])
+            }
+            Page::InputLogos => {
+                let label = self.ilp_entries().get(self.ilp_index).map(|e| e.title.clone()).unwrap_or_default();
+                json!([{"part": "ilp__item--focused", "label": label, "index": self.ilp_index}])
+            }
+            Page::Text(_) | Page::InputUrl => json!([{"part": "key--focused", "label": self.key_label(self.key_at.0, self.key_at.1), "row": self.key_at.0, "index": self.key_at.1, "typed": self.typed.len()}]),
             _ => {
                 let focus = self.focus();
                 let label = self.list_page().and_then(|l| l.rows.get(focus).map(|r| r.label.clone())).unwrap_or_default();
@@ -1911,7 +2304,9 @@ impl SettingsScreen {
         match self.page() {
             Page::Grid(tab) => self.draw_grid(d, tab, prepared.unwrap_or_default(), dx, alpha, now),
             Page::Wallpaper => self.draw_wallpaper(d, dx, alpha, now),
+            Page::InputLogos => self.draw_input_logos(d, dx, alpha, now),
             Page::Text(id) => self.draw_text_page(d, id, dx, alpha, now),
+            Page::InputUrl => self.draw_input_url_page(d, dx, alpha, now),
             _ => {
                 if let Some(list) = self.list_page() {
                     self.draw_list(d, &list, dx, alpha, now);
@@ -2013,7 +2408,22 @@ impl SettingsScreen {
             Kind::Text { placeholder, .. } => *placeholder,
             _ => "",
         };
-        self.draw_side(d, &o.label, group_named(o.group).1, &o.description, dx, alpha);
+        self.draw_keyboard_page(d, &o.label, group_named(o.group).1, &o.description, placeholder, dx, alpha, now);
+    }
+
+    fn draw_input_url_page(&mut self, d: &mut Draw, dx: f32, alpha: f32, now: u32) {
+        let label = self
+            .ilp_url_target
+            .as_deref()
+            .and_then(|id| self.ilp_sources().into_iter().find(|s| s.app_id == id))
+            .map(|s| s.label)
+            .unwrap_or_else(|| "this input".into());
+        let description = format!("Paste a direct image address for {label} (https:// or http://). The picture loads from the internet and fills the tile.");
+        self.draw_keyboard_page(d, "Input picture URL", opts::PICTURE, &description, "https://example.com/picture.jpg", dx, alpha, now);
+    }
+
+    fn draw_keyboard_page(&mut self, d: &mut Draw, title: &str, glyph: &str, description: &str, placeholder: &str, dx: f32, alpha: f32, now: u32) {
+        self.draw_side(d, title, glyph, description, dx, alpha);
         let (x, y) = (ROW_X + dx, VIEW_TOP + TRACK_TOP);
         let plate = Self::row_plate(d, true);
         Self::plate(d, plate, x, y, ROW_W, ROW_H, 1.0, alpha);
@@ -2058,7 +2468,7 @@ impl SettingsScreen {
             let (cx, cy) = (kx + kw / 2.0, ky + KEY_H / 2.0);
             let (sw, sh) = (kw * scale, KEY_H * scale);
             d.hover_glow(cx - sw / 2.0, cy - sh / 2.0, sw, sh, 20.0 * scale, focused, alpha);
-            let label = self.key_label(r, c);
+            let label = if r < KEY_ROWS.len() { self.key_label(r, c) } else { (if c == 0 && self.caps { "abc" } else { KEY_ACTIONS[c] }).to_string() };
             let style = if focused { &KEY_FOCUS } else { &KEY_TEXT };
             let w = self.measure(d, &label, style);
             Self::write_scaled(d, &label, style, cx - w / 2.0 * scale, cy + (baseline(ky, KEY_H, 28.0) - cy) * scale, scale, alpha * if focused { 1.0 } else { 0.94 });
@@ -2081,6 +2491,25 @@ impl SettingsScreen {
                 let path = format!("{}/icons/inputs/{}", d.app_dir, file);
                 let icon = decoded(&path).or_else(|| decoded(&format!("{}/icons/inputs/hdmigeneric.png", d.app_dir)));
                 (icon.map(|i| padded_glyph(&i, TILE_H as usize, 0.64, 2.4)), INPUT_TILE)
+            }
+            Look::InputArt(value, fallback) => {
+                if value.starts_with(input_logos::URL_PREFIX) {
+                    input_logos::ensure(value, |loaded| {
+                        if let Err(why) = loaded {
+                            crate::toast(format!("Could not load the input picture: {why}"), true);
+                        }
+                    });
+                }
+                let path = input_logos::art_path(&d.app_dir, value, &self.ilp_catalog);
+                let art = path.as_deref().filter(|p| std::path::Path::new(p).exists()).and_then(decoded);
+                match art {
+                    Some(picture) => (Some(picture), INPUT_TILE),
+                    None => {
+                        let path = format!("{}/icons/inputs/{}", d.app_dir, fallback);
+                        let icon = decoded(&path).or_else(|| decoded(&format!("{}/icons/inputs/hdmigeneric.png", d.app_dir)));
+                        (icon.map(|i| padded_glyph(&i, TILE_H as usize, 0.64, 2.4)), INPUT_TILE)
+                    }
+                }
             }
             Look::Channel(name, logo) => (Some(crate::card::channel_card(&d.fonts, name, logo.as_deref(), &crate::card::TILE_CARD)), crate::card::colour_of(name)),
             Look::App(icon, colour, title) => {
@@ -2157,7 +2586,7 @@ impl SettingsScreen {
                     let resting = d.gfx.blank(w as i32, h as i32);
                     unsafe { glDisable(GL_BLEND) }
                     d.gfx.at_design_scale_into(&resting);
-                    Self::tile_uniforms(d, icon, bg, (TILE_MARGIN, TILE_MARGIN, TILE_W, TILE_H), SHADOW_REST, 0.0, matches!(item.look, Look::Channel(..)));
+                    Self::tile_uniforms(d, icon, bg, (TILE_MARGIN, TILE_MARGIN, TILE_W, TILE_H), SHADOW_REST, 0.0, matches!(item.look, Look::Channel(..) | Look::InputArt(..)));
                     d.gfx.quad(&d.p.tile, 0.0, 0.0, w, h);
                     d.keep(&key, resting);
                     resting
@@ -2218,7 +2647,7 @@ impl SettingsScreen {
                 let lift = if is_lifted { 1.0 } else { f };
                 let shadow = [0, 1, 2].map(|k| SHADOW_REST[k] + (SHADOW_LIFT[k] - SHADOW_REST[k]) * lift);
                 let margin = shadow[0] + shadow[1] + 4.0;
-                Self::tile_uniforms(d, icon, bg, (bx, by, w, h), shadow, lift, matches!(item.look, Look::Channel(..)));
+                Self::tile_uniforms(d, icon, bg, (bx, by, w, h), shadow, lift, matches!(item.look, Look::Channel(..) | Look::InputArt(..)));
                 d.gfx.quad(&d.p.tile, bx - margin, by - margin, w + 2.0 * margin, h + 2.0 * margin);
             }
             if checked {
@@ -2280,6 +2709,177 @@ impl SettingsScreen {
                 chip
             })
             .collect()
+    }
+
+    fn ilp_tex(d: &mut Draw, key: &str, path: &str) -> Option<Tex> {
+        if let Some(picture) = d.pictures.find(key) {
+            return Some(picture);
+        }
+        let image = input_logos::decoded_art(path, 22.0)?;
+        let picture = d.gfx.upload_rgba(&image.rgba, image.w, image.h);
+        d.keep(key, picture);
+        Some(picture)
+    }
+
+    fn ilp_source_icon(d: &mut Draw, source: &tv::Input) -> Option<Tex> {
+        let key = format!("ilp:icon:{}", source.app_id);
+        if let Some(picture) = d.pictures.find(&key) {
+            return Some(picture);
+        }
+        let path = format!("{}/icons/inputs/{}", d.app_dir, source.icon);
+        let image = crate::draw::decoded(&path).or_else(|| crate::draw::decoded(&format!("{}/icons/inputs/hdmigeneric.png", d.app_dir)))?;
+        let picture = d.gfx.upload_rgba(&image.rgba, image.w, image.h);
+        d.keep(&key, picture);
+        Some(picture)
+    }
+
+    fn draw_input_logos(&mut self, d: &mut Draw, dx: f32, alpha: f32, now: u32) {
+        let hint = if self.zone == Zone::Sources {
+            HINT_ILP_SOURCES
+        } else if self.zone == Zone::Folders {
+            HINT_ILP_FOLDERS
+        } else {
+            HINT_ILP_GRID
+        };
+        self.head(d, "Input pictures", ROWS_EDGE, hint, dx, alpha);
+        let sources = self.ilp_sources();
+        if sources.is_empty() {
+            self.write(d, "No HDMI inputs are available on this TV.", &HINT, ROWS_EDGE + dx, baseline(CONTENT_TOP, 22.0 * 1.2, 22.0), 0.55 * alpha);
+            return;
+        }
+        let groups = self.ilp_groups();
+        let (first, second, top) = self.ilp_bar_tops();
+        let bar = Self::shape(d, "set:chips", CHIPS_W, CHIPS_H, CHIPS_H / 2.0, SHAPE_MARGIN, ShapeLook { fill: [1.0, 1.0, 1.0, 0.1], rim: 1.0, shadow: None });
+        let bar_focus = Self::shape(d, "set:chips-focus", CHIPS_W, CHIPS_H, CHIPS_H / 2.0, SHAPE_MARGIN, ShapeLook { fill: [1.0, 1.0, 1.0, 0.1], rim: 1.0, shadow: Some((14.0, 30.0, 0.3)) });
+
+        let source_names: Vec<String> = sources.iter().map(|s| s.label.clone()).collect();
+        let src_chips = self.chips(d, &source_names);
+        let src_focused = self.zone == Zone::Sources;
+        let plate = if src_focused { bar_focus } else { bar };
+        d.picture(plate, ROWS_EDGE - SHAPE_MARGIN + dx, first - SHAPE_MARGIN, CHIPS_W + 2.0 * SHAPE_MARGIN, CHIPS_H + 2.0 * SHAPE_MARGIN, alpha);
+        if let Some(&(cx, cw)) = src_chips.get(self.ilp_source) {
+            if self.ilp_source_pill_x.to_value() < 0.0 {
+                self.ilp_source_pill_x.set(cx);
+                self.ilp_source_pill_w.set(cw);
+            } else {
+                self.ilp_source_pill_x.go(cx, self.ms(160.0), &EASE_SCROLL, now);
+                self.ilp_source_pill_w.go(cw, self.ms(160.0), &EASE_SCROLL, now);
+            }
+            let (px, pw) = (self.ilp_source_pill_x.at(now), self.ilp_source_pill_w.at(now));
+            let pill = Self::shape(d, &format!("set:pill:{}", cw as i32), cw, CHIP_H, CHIP_H / 2.0, 0.0, ShapeLook { fill: [1.0, 1.0, 1.0, 1.0], rim: 0.0, shadow: None });
+            d.picture(pill, px + dx, first + 6.0, pw, CHIP_H, alpha * if src_focused { 1.0 } else { 0.22 });
+        }
+        for (i, name) in source_names.iter().enumerate() {
+            let Some(&(cx, cw)) = src_chips.get(i) else { continue };
+            let on = i == self.ilp_source;
+            let style = if on && src_focused { &CHIP_FOCUS } else if on { &CHIP_ON } else { &CHIP };
+            if let Some(t) = d.text(name, style) {
+                t.draw(d, cx + dx + cw / 2.0 - t.advance / 2.0, baseline(first + 6.0, CHIP_H, 22.0), alpha * if on { 1.0 } else { 0.75 });
+            }
+        }
+
+        let cat_chips = self.chips(d, &groups);
+        let cat_focused = self.zone == Zone::Folders;
+        let plate = if cat_focused { bar_focus } else { bar };
+        d.picture(plate, ROWS_EDGE - SHAPE_MARGIN + dx, second - SHAPE_MARGIN, CHIPS_W + 2.0 * SHAPE_MARGIN, CHIPS_H + 2.0 * SHAPE_MARGIN, alpha);
+        if let Some(&(cx, cw)) = cat_chips.get(self.ilp_cat) {
+            if self.pill_x.to_value() < 0.0 {
+                self.pill_x.set(cx);
+                self.pill_w.set(cw);
+            } else {
+                self.pill_x.go(cx, self.ms(160.0), &EASE_SCROLL, now);
+                self.pill_w.go(cw, self.ms(160.0), &EASE_SCROLL, now);
+            }
+            let (px, pw) = (self.pill_x.at(now), self.pill_w.at(now));
+            let pill = Self::shape(d, &format!("set:pill:{}", cw as i32), cw, CHIP_H, CHIP_H / 2.0, 0.0, ShapeLook { fill: [1.0, 1.0, 1.0, 1.0], rim: 0.0, shadow: None });
+            d.picture(pill, px + dx, second + 6.0, pw, CHIP_H, alpha * if cat_focused { 1.0 } else { 0.22 });
+        }
+        for (i, name) in groups.iter().enumerate() {
+            let Some(&(cx, cw)) = cat_chips.get(i) else { continue };
+            let on = i == self.ilp_cat;
+            let style = if on && cat_focused { &CHIP_FOCUS } else if on { &CHIP_ON } else { &CHIP };
+            if let Some(t) = d.text(name, style) {
+                t.draw(d, cx + dx + cw / 2.0 - t.advance / 2.0, baseline(second + 6.0, CHIP_H, 22.0), alpha * if on { 1.0 } else { 0.75 });
+            }
+        }
+
+        let entries = self.ilp_entries();
+        let source = sources.get(self.ilp_source).cloned();
+        let current_value = source.as_ref().map(|s| self.input_logo_value(&s.app_id)).unwrap_or_default();
+        let offset = self.grid_scroll.at(now);
+        let focused = (self.zone == Zone::Content).then_some(self.ilp_index);
+        let row = self.ilp_index / ILP_COLUMNS;
+        let (from, to) = (row.saturating_sub(1) * ILP_COLUMNS, ((row + 4) * ILP_COLUMNS).min(entries.len()));
+        clip(d, 0.0, top - ILP_PAD, DESIGN_W, ILP_VIEW_H + ILP_PAD);
+        let order: Vec<usize> = (from..to).filter(|i| Some(*i) != focused).chain(focused.filter(|f| (from..to).contains(f))).collect();
+        for i in order {
+            let entry = &entries[i];
+            let x = ROWS_EDGE + (i % ILP_COLUMNS) as f32 * ILP_COL_STEP + dx;
+            let y = top + (i / ILP_COLUMNS) as f32 * ILP_ROW_STEP - offset;
+            if y + ILP_ROW_STEP < top - ILP_PAD || y > top + ILP_VIEW_H {
+                continue;
+            }
+            let f = self.lift_of(i, now);
+            let scale = 1.0 + 0.1 * f;
+            let (w, h) = (ILP_THUMB_W * scale, ILP_THUMB_H * scale);
+            let (tx, ty) = (x + ILP_THUMB_W / 2.0 - w / 2.0, y + ILP_THUMB_H / 2.0 - 6.0 * f - h / 2.0);
+            if f > 0.0 {
+                let shadow = Self::shape(d, "set:ilp-thumb-shadow", ILP_THUMB_W, ILP_THUMB_H, 22.0, SHAPE_MARGIN, ShapeLook { fill: [0.0, 0.0, 0.0, 0.0], rim: 0.0, shadow: Some((26.0, 40.0, 0.42)) });
+                d.picture(shadow, tx - SHAPE_MARGIN * scale, ty - SHAPE_MARGIN * scale, w + 2.0 * SHAPE_MARGIN * scale, h + 2.0 * SHAPE_MARGIN * scale, alpha * f);
+            }
+            match &entry.kind {
+                LogoKind::Default => {
+                    let blank = Self::shape(d, "set:ilp-default", ILP_THUMB_W, ILP_THUMB_H, 22.0, 0.0, ShapeLook { fill: [0.19, 0.2, 0.24, 1.0], rim: 0.0, shadow: None });
+                    d.picture(blank, tx, ty, w, h, alpha);
+                    if let Some(icon) = source.as_ref().and_then(|src| Self::ilp_source_icon(d, src)) {
+                        let s = 88.0 * scale;
+                        d.inked_picture(icon, tx + w / 2.0 - s / 2.0, ty + h / 2.0 - s / 2.0, s, s, [1.0, 1.0, 1.0, 0.9 * alpha]);
+                    }
+                }
+                LogoKind::Url => {
+                    let tex = if current_value.starts_with(input_logos::URL_PREFIX) {
+                        input_logos::ensure(&current_value, |loaded| {
+                            if let Err(why) = loaded {
+                                crate::toast(format!("Could not load the input picture: {why}"), true);
+                            }
+                        });
+                        input_logos::cached_path(&current_value)
+                            .filter(|path| std::path::Path::new(path).exists())
+                            .and_then(|path| Self::ilp_tex(d, &input_logos::art_key(&current_value), &path))
+                    } else {
+                        None
+                    };
+                    match tex {
+                        Some(picture) => d.picture(picture, tx, ty, w, h, alpha),
+                        None => {
+                            let blank = Self::shape(d, "set:ilp-url", ILP_THUMB_W, ILP_THUMB_H, 22.0, 0.0, ShapeLook { fill: [1.0, 1.0, 1.0, 0.08], rim: 1.0, shadow: None });
+                            d.picture(blank, tx, ty, w, h, alpha);
+                            if let Some(t) = d.text("URL", &WP_PLAIN) {
+                                t.draw_scaled(d, tx + w / 2.0 - t.advance * scale / 2.0, ty + h / 2.0 + 9.0 * scale, scale, alpha);
+                            }
+                        }
+                    }
+                }
+                LogoKind::Logo { id, file } => {
+                    let path = format!("{}/icons/inputs/logos/{}", d.app_dir, file);
+                    let key = format!("ilp:logo:{id}");
+                    if let Some(picture) = Self::ilp_tex(d, &key, &path) {
+                        d.picture(picture, tx, ty, w, h, alpha);
+                    }
+                }
+            }
+            if self.ilp_entry_current(entry) {
+                let tick = Self::shape(d, "set:tick", 38.0, 38.0, 19.0, 0.0, ShapeLook { fill: [1.0, 1.0, 1.0, 1.0], rim: 0.0, shadow: None });
+                let (kx, ky) = (tx + w - (12.0 + 38.0) * scale, ty + 12.0 * scale);
+                d.picture(tick, kx, ky, 38.0 * scale, 38.0 * scale, alpha);
+                let mark = d.glyph(TICK, 26, 2.8);
+                d.inked_picture(mark, kx + 6.0 * scale, ky + 6.0 * scale, 26.0 * scale, 26.0 * scale, [0.0, 0.0, 0.0, alpha]);
+            }
+            let style = if Some(i) == focused { &WP_TITLE_FOCUS } else { &WP_TITLE };
+            let title = self.fit(d, &entry.title, style, ILP_THUMB_W);
+            self.write(d, &title, style, x, baseline(y + ILP_THUMB_H + 14.0, 22.0 * 1.2, 22.0), alpha);
+        }
+        unclip();
     }
 
     fn draw_wallpaper(&mut self, d: &mut Draw, dx: f32, alpha: f32, now: u32) {
@@ -2430,6 +3030,46 @@ mod tests {
         screen.react(Key::Ok, 0);
         assert_eq!(at(&mut screen).0, "apps");
         assert_eq!(at(&mut screen).1, "tile--focused");
+    }
+
+    #[test]
+    fn input_pictures_walk_inputs_folders_and_choices_and_store_a_logo() {
+        let mut screen = SettingsScreen::new(json!({}), Vec::new(), 0);
+        screen.ilp_catalog = Catalog {
+            groups: vec!["Game Consoles".into()],
+            logos: vec![input_logos::Logo { id: "ps5".into(), group: "Game Consoles".into(), title: "PlayStation 5".into(), file: "ps5.png".into() }],
+        };
+        if let Ok(mut live) = screen.live.lock() {
+            live.inputs = Some(vec![
+                tv::Input { app_id: "com.webos.app.hdmi1".into(), label: "Streaming Box".into(), icon: "HDMI_1.png".into() },
+                tv::Input { app_id: "com.webos.app.hdmi2".into(), label: "Games Console".into(), icon: "HDMI_2.png".into() },
+            ]);
+        }
+        screen.push(Page::InputLogos, 0, 0);
+        assert_eq!((screen.zone, screen.ilp_source, screen.ilp_cat), (Zone::Sources, 0, 0));
+        screen.react(Key::Right, 0);
+        assert_eq!(screen.ilp_source, 1);
+        screen.react(Key::Down, 0);
+        assert_eq!(screen.zone, Zone::Folders);
+        screen.react(Key::Right, 0);
+        assert_eq!(screen.ilp_cat, 1);
+        assert_eq!(screen.ilp_entries().len(), 2);
+        screen.react(Key::Left, 0);
+        screen.react(Key::Down, 0);
+        assert_eq!(screen.zone, Zone::Content);
+        let out = screen.react(Key::Ok, 0);
+        assert!(matches!(out, Outcome::Setting(key, _) if key == "inputLogos"));
+        assert_eq!(screen.input_logo_value("com.webos.app.hdmi2"), "ps5");
+        // Custom folder opens the URL keyboard on Add image URL.
+        screen.zone = Zone::Folders;
+        screen.react(Key::Right, 0);
+        screen.react(Key::Down, 0);
+        screen.react(Key::Right, 0);
+        assert_eq!(screen.ilp_index, 1);
+        let out = screen.react(Key::Ok, 0);
+        assert!(matches!(out, Outcome::Stay));
+        assert_eq!(screen.page(), Page::InputUrl);
+        assert_eq!(screen.ilp_url_target.as_deref(), Some("com.webos.app.hdmi2"));
     }
 
     #[test]

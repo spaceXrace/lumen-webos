@@ -544,7 +544,7 @@ export function Home ({rows, topItems, inputs, active, onActivate, showPeriod, o
 								onClick={() => activatePanel(i)}
 							>
 								<div class="cc__icon">
-									{item.glyphImageUrl ? <img class="cc__inputicon" src={item.glyphImageUrl} alt="" decoding="async" /> : item.glyph ? <Glyph name={item.glyph} /> : null}
+									{item.artUrl ? <img class="cc__inputicon cc__inputicon--art" src={item.artUrl} alt="" decoding="async" /> : item.glyphImageUrl ? <img class="cc__inputicon" src={item.glyphImageUrl} alt="" decoding="async" /> : item.glyph ? <Glyph name={item.glyph} /> : null}
 								</div>
 								<div class="cc__text"><div class="cc__name">{tr(item.label)}</div></div>
 							</div>

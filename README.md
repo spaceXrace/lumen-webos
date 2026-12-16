@@ -87,7 +87,7 @@ You need a rooted LG TV with the [Homebrew Channel](https://www.webosbrew.org/),
 
 The [releases page](https://github.com/spaceXrace/lumen-webos/releases) also has each `.ipk`. You can install one with [Dev Manager](https://github.com/webosbrew/dev-manager-desktop/releases) or `ares-install`.
 
-The public build has no third-party app logos and no SF font. Apps without an icon get a plain tile, and the text uses LG's own font.
+The public build has no third-party app logos and no SF font. Apps without an icon get a plain tile, and the text uses LG's own font. The selectable input pictures are included: they are built from CC0 Simple Icons paths, CC BY 4.0 Font Awesome glyphs and original artwork (see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)).
 
 ### What the TV scripts do
 

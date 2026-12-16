@@ -61,6 +61,9 @@
 /* LG's input pictures fill only part of their square: at 50px in the 40px icon space they draw about 28px across, like the other icons */
 .cc__inputicon { width: 50px; height: 50px; margin: -5px; object-fit: contain; filter: var(--cc-input-filter); }
 .cc__mod--focused .cc__inputicon { filter: var(--cc-input-filter-focus); }
+/* an input picture is a full-colour 5:3 tile, so it keeps its colours and reads like a tiny app icon */
+.cc__inputicon--art { width: 56px; height: 34px; margin: 0; border-radius: 8px; object-fit: cover; filter: none; box-shadow: 0 2px 6px rgba(0, 0, 0, 0.3); }
+.cc__mod--focused .cc__inputicon.cc__inputicon--art { filter: none; }
 /* "Press OK again to uninstall" reads as a warning */
 .cc__opt--warn .cc__name, .cc__opt--warn svg { color: var(--warn); }
 

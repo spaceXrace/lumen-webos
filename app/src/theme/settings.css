@@ -113,3 +113,39 @@ html.wp-video .screen--settings::before { background-color: var(--veil-page-vide
 .wp__fav { position: absolute; left: 12px; top: 12px; width: 38px; height: 38px; border-radius: 50%; background: rgba(0, 0, 0, 0.55); color: var(--star); text-align: center; line-height: 38px; font-size: 22px; }
 .wp__title { width: 360px; margin-top: 14px; font-size: 22px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .wp__item--focused .wp__title { color: var(--ink-1); }
+
+/* ---------- Settings > Home Screen > Input pictures (components/InputLogoPicker.tsx) ---------- */
+
+.ilp { position: relative; }
+.ilp__chips {
+	position: relative; display: flex; flex-direction: row; width: 1640px; box-sizing: border-box; margin-bottom: 14px; padding: 6px;
+	border-radius: var(--radius-capsule); background: var(--glass-row-switch); box-shadow: var(--glass-row-rim);
+}
+.ilp__chips--focused { box-shadow: 0 14px 30px rgba(0, 0, 0, 0.3); }
+.ilp__chip { position: relative; z-index: 1; flex: 1 1 auto; padding: 12px 8px; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 22px; font-weight: 500; color: var(--ink-1); opacity: 0.75; }
+.ilp__chip::after { content: attr(data-label); display: block; height: 0; overflow: hidden; visibility: hidden; font-weight: 600; }
+.ilp__chip--on { font-weight: 600; opacity: 1; }
+.ilp__chips--focused .ilp__chip--on { color: var(--focus-ink); }
+.ilp__pill { position: absolute; left: 0; top: 6px; bottom: 6px; pointer-events: none; opacity: 0.22; transition: opacity var(--dur-focus) ease-out; }
+.ilp__chips--focused .ilp__pill { opacity: 1; }
+.ilp__pill > i { position: absolute; left: 0; top: 0; height: 100%; background: var(--focus-fill); transform-origin: 0 50%; will-change: transform; }
+.ilp__pill > i:nth-child(odd) { border-radius: var(--radius-capsule); }
+.ilp__pill > i:nth-child(2) { width: 100px; }
+.ilp__pill--placed > i { transition: transform var(--dur-focus) var(--ease-out); }
+.ilp__viewport { overflow: hidden; height: 620px; padding: 20px 28px 0; margin: -20px -28px 0; }
+.ilp__track { position: relative; width: 1640px; transition: transform var(--dur-scroll) var(--ease-out); will-change: transform; }
+.ilp__item { position: absolute; width: 360px; height: 276px; margin: 0; text-align: left; }
+.ilp__thumb {
+	position: relative; width: 360px; height: 216px; border-radius: 22px; overflow: hidden;
+	background: rgba(255, 255, 255, 0.1) center / cover no-repeat;
+	transition: transform var(--dur-focus) ease-out;
+}
+.ilp__item--focused .ilp__thumb { transform: scale(1.1) translateY(-6px); box-shadow: var(--lift-shadow); }
+.ilp__thumb--default { display: flex; align-items: center; justify-content: center; background-image: none; }
+.ilp__thumb--url { display: flex; align-items: center; justify-content: center; background-image: none; border: 2px dashed rgba(255, 255, 255, 0.28); box-sizing: border-box; }
+.ilp__defaulticon { width: 46%; height: 46%; object-fit: contain; filter: brightness(2.4); }
+.ilp__alias { font-size: 34px; font-weight: 600; color: var(--ink-2); }
+.ilp__tick { position: absolute; right: 12px; top: 12px; width: 38px; height: 38px; border-radius: 50%; background: #fff; color: #000; text-align: center; line-height: 38px; font-size: 26px; }
+.ilp__title { width: 360px; margin-top: 14px; font-size: 22px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ilp__item--focused .ilp__title { color: var(--ink-1); }
+.ilp__empty { margin: 40px 0 0; font-size: 26px; color: var(--ink-veil-note); text-shadow: var(--ink-veil-note-shadow); }

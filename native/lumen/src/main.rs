@@ -20,6 +20,7 @@ mod liquid;
 mod message;
 mod live;
 mod livetv;
+mod input_logos;
 mod inputs;
 mod look;
 mod picker;
@@ -202,6 +203,18 @@ fn glyph_of(icon: &apps::Icon) -> Option<&'static str> {
     }
 }
 
+/// The chosen HDMI input picture for an app tile, with a URL picture started or kept in the store.
+fn input_logo_file(app_dir: &str, value: &str, catalog: &input_logos::Catalog) -> Option<String> {
+    if value.starts_with(input_logos::URL_PREFIX) {
+        input_logos::ensure(value, |loaded| match loaded {
+            Ok(()) => post(|app| app.show_apps()),
+            Err(why) => toast(format!("Could not load the input picture: {why}"), true),
+        });
+    }
+    let path = input_logos::art_path(app_dir, value, catalog)?;
+    std::path::Path::new(&path).exists().then_some(path)
+}
+
 fn strip_from_folders(config: &mut serde_json::Map<String, Value>, id: &str) {
     let Some(folders) = config.get_mut("folders").and_then(Value::as_array_mut) else { return };
     for folder in folders.iter_mut() {
@@ -308,6 +321,15 @@ impl App {
         }
     }
 
+    fn shown_app(&mut self, app: &apps::App, catalog: &input_logos::Catalog, to_copy: &mut Vec<(String, String)>) -> Shown {
+        if let Some(value) = self.settings.input_logos.get(&app.id) {
+            if let Some(path) = input_logo_file(&self.draw.app_dir, value, catalog) {
+                return Shown { id: app.id.clone(), title: app.title.clone(), icon_file: Some(path), glyph: None, color: app.color, inside: None, wide: true };
+            }
+        }
+        Shown { icon_file: self.icon_file(&app.icon, to_copy), glyph: glyph_of(&app.icon), id: app.id.clone(), title: app.title.clone(), color: app.color, inside: None, wide: false }
+    }
+
     fn show_apps(&mut self) {
         if self.on_its_own() && self.side != Some(side_apps::Side::Dock) {
             return;
@@ -315,18 +337,19 @@ impl App {
         let listed = apps::listed(&self.launch_points, &self.known);
         let chosen = if self.settings.app_ids.is_empty() { listed.iter().take(APPS_WITHOUT_SETTINGS).cloned().collect() } else { apps::in_order(&listed, &self.settings.app_ids) };
         let mut to_copy = Vec::new();
+        let catalog = input_logos::load_catalog(&self.draw.app_dir);
         let in_folder: Vec<String> = self.settings.folders.iter().flat_map(|f| f.app_ids.iter().cloned()).collect();
         let mut shown: Vec<Shown> = Vec::new();
         for app in chosen.into_iter().filter(|app| !in_folder.contains(&app.id)) {
-            shown.push(Shown { icon_file: self.icon_file(&app.icon, &mut to_copy), glyph: glyph_of(&app.icon), id: app.id, title: app.title, color: app.color, inside: None });
+            shown.push(self.shown_app(&app, &catalog, &mut to_copy));
         }
         for folder in self.settings.folders.clone() {
             let mut inside = Vec::new();
             for app in apps::in_order(&listed, &folder.app_ids) {
-                inside.push(Shown { icon_file: self.icon_file(&app.icon, &mut to_copy), glyph: glyph_of(&app.icon), id: app.id, title: app.title, color: app.color, inside: None });
+                inside.push(self.shown_app(&app, &catalog, &mut to_copy));
             }
             if !inside.is_empty() {
-                shown.push(Shown { id: format!("folder:{}", folder.name), title: folder.name, icon_file: None, glyph: None, color: None, inside: Some(inside) });
+                shown.push(Shown { id: format!("folder:{}", folder.name), title: folder.name, icon_file: None, glyph: None, color: None, inside: Some(inside), wide: false });
             }
         }
         self.home.reduce_motion = self.settings.reduce_motion;
@@ -580,7 +603,9 @@ impl App {
         let wait = self.home.drip(pill, &self.draw.look, now);
         let origin_x = home::pill_left(pill) + home::PILL / 2.0;
         let sound = control_center::SoundConfig::from_settings(&self.settings);
-        self.panel = Some(control_center::ControlCenter::new(kind, clock, sound, &self.draw.look, wait, origin_x, now));
+        let panel = control_center::ControlCenter::new(kind, clock, sound, &self.draw.look, wait, origin_x, now)
+            .with_input_logos(self.settings.input_logos.clone());
+        self.panel = Some(panel);
         self.redraw = true;
     }
 

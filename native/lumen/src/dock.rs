@@ -157,7 +157,7 @@ mod tests {
 
     #[test]
     fn folders_and_lumens_own_tiles_open_on_home_and_apps_open_over_the_dock() {
-        let app = |id: &str| Shown { id: id.to_string(), title: String::new(), icon_file: None, glyph: None, color: None, inside: None };
+        let app = |id: &str| Shown { id: id.to_string(), title: String::new(), icon_file: None, glyph: None, color: None, inside: None, wide: false };
         assert!(opens_in_place(&app("youtube.leanback.v4")));
         assert!(!opens_in_place(&app(apps::SETTINGS_TILE)));
         assert!(!opens_in_place(&app(apps::INPUTS_TILE)));
